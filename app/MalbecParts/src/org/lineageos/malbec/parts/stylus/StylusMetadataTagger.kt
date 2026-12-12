@@ -101,12 +101,23 @@ object StylusMetadataTagger {
         }
     }
 
-    /**
-     * True when a bonded pen has a verified BT side-button keylayout
-     * (currently 17ef:617f Tab Pen Plus). Avoids showing dead button-binding
-     * rows for models whose HID usages are not yet mapped (e.g. 17ef:622e).
-     */
-    fun hasBondedButtonMappedPen(context: Context): Boolean {
+    fun hasBondedButtonMappedPen(context: Context): Boolean =
+        hasBondedMatchingPen(context, Constants.PEN_BUTTON_PRODUCT_IDS, "Lenovo Tab Pen Plus")
+
+    fun isButtonMappedPenConnected(context: Context): Boolean =
+        isMatchingPenConnected(context, Constants.PEN_BUTTON_PRODUCT_IDS)
+
+    fun hasBondedPenPro2(context: Context): Boolean =
+        hasBondedMatchingPen(context, Constants.PEN_PRO2_PRODUCT_IDS, "Lenovo Tab Pen Pro")
+
+    fun isPenPro2Connected(context: Context): Boolean =
+        isMatchingPenConnected(context, Constants.PEN_PRO2_PRODUCT_IDS)
+
+    private fun hasBondedMatchingPen(
+        context: Context,
+        productIds: Set<Int>,
+        fallbackNamePrefix: String,
+    ): Boolean {
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return false
         if (adapter.state != BluetoothAdapter.STATE_ON) return false
         val bonded = runCatching { adapter.bondedDevices }.getOrNull() ?: return false
@@ -120,25 +131,24 @@ object StylusMetadataTagger {
                     if (input.vendorId != Constants.PEN_VENDOR_ID) continue
                     if (!address.equals(input.bluetoothAddress, ignoreCase = true)) continue
                     matchedByInput = true
-                    if (input.productId in Constants.PEN_BUTTON_PRODUCT_IDS) return true
+                    if (input.productId in productIds) return true
                 }
             }
             if (!matchedByInput) {
                 val name = runCatching { device.name }.getOrNull() ?: continue
-                if (name.startsWith("Lenovo Tab Pen Plus", ignoreCase = true)) return true
+                if (name.startsWith(fallbackNamePrefix, ignoreCase = true)) return true
             }
         }
         return false
     }
 
-    /** True when a button-mapped pen's HID nodes are present right now. */
-    fun isButtonMappedPenConnected(context: Context): Boolean {
+    private fun isMatchingPenConnected(context: Context, productIds: Set<Int>): Boolean {
         val im = context.getSystemService(InputManager::class.java) ?: return false
         return im.inputDeviceIds.any { id ->
             val d: InputDevice? = im.getInputDevice(id)
             d != null &&
                 d.vendorId == Constants.PEN_VENDOR_ID &&
-                d.productId in Constants.PEN_BUTTON_PRODUCT_IDS
+                d.productId in productIds
         }
     }
 }

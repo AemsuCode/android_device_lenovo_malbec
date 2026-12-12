@@ -12,9 +12,11 @@ import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothStatusCodes;
 import android.content.BroadcastReceiver;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.database.ContentObserver;
 import android.hardware.input.InputManager;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -22,6 +24,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UEventObserver;
+import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Slog;
 import android.view.InputDevice;
@@ -29,26 +32,36 @@ import android.view.InputDevice;
 import com.android.server.SystemService;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * Coordinates Lenovo's native {@code FE41} power/wake commands for magnetic-dock
- * active styluses (e.g. Lenovo Tab Pen Pro 2) over BLE GATT:
+ * Coordinates Lenovo's native {@code FE41} power/wake and gesture configuration
+ * commands for magnetic-dock active styluses (e.g. Lenovo Tab Pen Pro 2) over
+ * BLE GATT:
  * <ul>
  *   <li>Undock ({@code UEVENT_TO=PEN_FRAMEWORK}, {@code TYPE=QI}, {@code ATTACHED=0}):
- *       writes {@code {0x05, 0x05}} ({@code wake}) to wake the tip MCU immediately.</li>
+ *       writes {@code {0x05, 0x05}} ({@code wake}), followed on Pen Pro 2 by
+ *       {@code {0x08, 0x06, mask}} if configured.</li>
  *   <li>Docked full charge ({@code ATTACHED=1}, 3 consecutive {@code CHARGING_STATE=Full}
  *       uevents): writes {@code {0x05, 0x03}} ({@code dock-sleep}) for deep sleep.</li>
+ *   <li>Settings / reconnect sync: updates {@code {0x08, 0x06, mask}} while the
+ *       Pen Pro 2 is connected and not docked.</li>
  * </ul>
  */
 public final class StylusWakeService extends SystemService {
     private static final String TAG = "MalbecStylusWake";
 
     private static final String PROP_ENABLE = "persist.sys.malbec.stylus_wake_enable";
+    private static final String SETTING_PEN_GESTURE_MASK = "malbec_pen_gesture_mask";
 
     private static final String UEVENT_MATCH = "UEVENT_TO=PEN_FRAMEWORK";
     private static final String ZERO_MAC = "00:00:00:00:00:00";
@@ -64,12 +77,15 @@ public final class StylusWakeService extends SystemService {
             UUID.fromString("0000fe40-cc7a-482a-984a-7f2ed5b3e512");
     private static final UUID CHAR_LENOVO_PEN_CMD =
             UUID.fromString("0000fe41-cc7a-482a-984a-7f2ed5b3e512");
-    private static final byte[] CMD_WAKE = new byte[] { 0x05, 0x05 };
-    private static final byte[] CMD_DOCK_SLEEP = new byte[] { 0x05, 0x03 };
+    private static final byte[] PAYLOAD_WAKE = new byte[] { 0x05, 0x05 };
+    private static final byte[] PAYLOAD_DOCK_SLEEP = new byte[] { 0x05, 0x03 };
 
     private static final int FULL_SLEEP_CONFIRM_COUNT = 3;
     private static final long COOLDOWN_MS = 1_500L;
     private static final long WRITE_RETRY_DELAY_MS = 200L;
+    private static final long POST_WAKE_CONFIG_DELAY_MS = 150L;
+    private static final long ACL_SYNC_DELAY_MS = 1_000L;
+    private static final long BOOT_DOCK_SETTLE_MS = 2_000L;
     private static final long GATT_SESSION_TIMEOUT_MS = 5_000L;
     private static final long WAKE_LOCK_TIMEOUT_MS = 6_000L;
 
@@ -79,29 +95,48 @@ public final class StylusWakeService extends SystemService {
         UNDOCKED,
     }
 
+    private enum CommandKind {
+        WAKE,
+        DOCK_SLEEP,
+        GESTURE_MASK,
+    }
+
+    private static final class Command {
+        final byte[] payload;
+        final String label;
+        final CommandKind kind;
+
+        Command(byte[] payload, String label, CommandKind kind) {
+            this.payload = payload;
+            this.label = label;
+            this.kind = kind;
+        }
+    }
+
     private HandlerThread mThread;
-    private Handler mHandler;
+    private volatile Handler mHandler;
     private PowerManager.WakeLock mWakeLock;
     private PowerManager.WakeLock mUEventWakeLock;
     private InputManager mInputManager;
     private BluetoothAdapter mAdapter;
+    private ContentObserver mSettingsObserver;
 
     private DockState mDockState = DockState.UNKNOWN;
     private String mLastPenMac;
     private int mConsecutiveFullCount;
     private boolean mFullSleepSent;
+    private long mBootCompletedMs;
 
     private BluetoothDevice mActiveDevice;
     private BluetoothGatt mActiveGatt;
     private BluetoothGattCharacteristic mActiveChar;
-    private byte[] mActiveCmd;
-    private String mActiveCmdLabel;
-    private byte[] mPendingCmd;
-    private String mPendingCmdLabel;
+    private Command mActiveCmd;
+    private final ArrayDeque<Command> mCommandQueue = new ArrayDeque<>();
     private long mActiveStartMs;
     private boolean mRetried;
+    private boolean mWriteInFlight;
 
-    private byte[] mLastSentCmd;
+    private Command mLastSentCmd;
     private long mLastSentMs = -COOLDOWN_MS;
 
     private final Runnable mSessionTimeoutRunnable = () -> safeRun(() -> {
@@ -109,7 +144,8 @@ public final class StylusWakeService extends SystemService {
             return;
         }
         String mac = (mActiveDevice != null) ? anonymizeMac(mActiveDevice.getAddress()) : "null";
-        Slog.w(TAG, "FE41 " + mActiveCmdLabel + " timed out for " + mac);
+        String label = (mActiveCmd != null) ? mActiveCmd.label : "unknown";
+        Slog.w(TAG, "FE41 " + label + " timed out for " + mac);
         failSession();
     });
 
@@ -117,10 +153,23 @@ public final class StylusWakeService extends SystemService {
         if (mActiveGatt == null || mActiveChar == null || mActiveCmd == null) {
             return;
         }
-        if (!promotePendingCommand()) {
+        if (hasQueuedWake()) {
+            promoteNextCommand();
+        } else if (!replaceWithQueuedConfigIfSuperseded(null)) {
             sendActiveWrite();
         }
     });
+
+    private final Runnable mNextWriteRunnable = () -> safeRun(() -> {
+        if (mActiveGatt == null || mActiveChar == null) {
+            return;
+        }
+        if (!promoteNextCommand()) {
+            finishSession();
+        }
+    });
+
+    private final Runnable mAclSyncRunnable = () -> safeRun(this::syncPenProConfigIfConnected);
 
     private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
         @Override
@@ -175,7 +224,8 @@ public final class StylusWakeService extends SystemService {
                     }
                     return;
                 }
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                if (status == BluetoothGatt.GATT_SUCCESS
+                        && newState == BluetoothProfile.STATE_CONNECTED) {
                     if (!gatt.discoverServices()) {
                         String macStr = (mActiveDevice != null)
                                 ? anonymizeMac(mActiveDevice.getAddress())
@@ -184,7 +234,8 @@ public final class StylusWakeService extends SystemService {
                         failSession();
                     }
                 } else {
-                    Slog.w(TAG, "GATT disconnected/failed before " + mActiveCmdLabel
+                    String label = (mActiveCmd != null) ? mActiveCmd.label : "unknown";
+                    Slog.w(TAG, "GATT disconnected/failed before " + label
                             + " completed (status=" + status + ", state=" + newState + ")");
                     failSession();
                 }
@@ -215,9 +266,7 @@ public final class StylusWakeService extends SystemService {
                     return;
                 }
                 mActiveChar = ch;
-                if (!promotePendingCommand()) {
-                    sendActiveWrite();
-                }
+                sendActiveWrite();
             });
         }
 
@@ -228,21 +277,38 @@ public final class StylusWakeService extends SystemService {
                 if (gatt != mActiveGatt) {
                     return;
                 }
-                if (status == BluetoothGatt.GATT_SUCCESS) {
-                    long now = SystemClock.elapsedRealtime();
-                    long elapsedMs = now - mActiveStartMs;
-                    String macStr = (mActiveDevice != null)
-                            ? anonymizeMac(mActiveDevice.getAddress())
-                            : "null";
-                    Slog.i(TAG, "Sent FE41 " + mActiveCmdLabel + " to " + macStr
-                            + " in " + elapsedMs + " ms");
-                    mLastSentCmd = mActiveCmd;
-                    mLastSentMs = now;
-                    if (!promotePendingCommand()) {
-                        finishSession();
-                    }
-                } else {
+                mWriteInFlight = false;
+                if (status != BluetoothGatt.GATT_SUCCESS) {
                     retryOrFinish("onCharacteristicWrite status=" + status);
+                    return;
+                }
+                long now = SystemClock.elapsedRealtime();
+                long elapsedMs = now - mActiveStartMs;
+                String macStr = (mActiveDevice != null)
+                        ? anonymizeMac(mActiveDevice.getAddress())
+                        : "null";
+                String label = (mActiveCmd != null) ? mActiveCmd.label : "unknown";
+                Slog.i(TAG, "Sent FE41 " + label + " to " + macStr + " in " + elapsedMs + " ms");
+                mLastSentCmd = mActiveCmd;
+                mLastSentMs = now;
+
+                if (mCommandQueue.isEmpty()) {
+                    finishSession();
+                    return;
+                }
+
+                Command next = mCommandQueue.peekFirst();
+                long delayMs = 0L;
+                if (mActiveCmd != null && mActiveCmd.kind == CommandKind.WAKE
+                        && isConfigKind(next.kind)) {
+                    delayMs = POST_WAKE_CONFIG_DELAY_MS;
+                }
+                if (delayMs > 0L) {
+                    refreshSessionTimeout();
+                    mHandler.removeCallbacks(mNextWriteRunnable);
+                    mHandler.postDelayed(mNextWriteRunnable, delayMs);
+                } else if (!promoteNextCommand()) {
+                    finishSession();
                 }
             });
         }
@@ -254,7 +320,7 @@ public final class StylusWakeService extends SystemService {
 
     @Override
     public void onStart() {
-        // No exported binder API; coordinates dock uevents with BLE FE41 writes.
+        // No exported binder API; coordinates dock/settings events with BLE FE41 writes.
     }
 
     @Override
@@ -265,6 +331,8 @@ public final class StylusWakeService extends SystemService {
         mThread = new HandlerThread(TAG);
         mThread.start();
         mHandler = new Handler(mThread.getLooper());
+        final long bootCompletedMs = SystemClock.elapsedRealtime();
+        mHandler.post(() -> mBootCompletedMs = bootCompletedMs);
 
         PowerManager pm = getContext().getSystemService(PowerManager.class);
         if (pm != null) {
@@ -281,11 +349,22 @@ public final class StylusWakeService extends SystemService {
         IntentFilter filter = new IntentFilter();
         filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
         filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+        filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
         getContext().registerReceiverForAllUsers(
                 mReceiver, filter, null, mHandler, Context.RECEIVER_EXPORTED);
 
+        ContentResolver cr = getContext().getContentResolver();
+        mSettingsObserver = new ContentObserver(mHandler) {
+            @Override
+            public void onChange(boolean selfChange) {
+                safeRun(StylusWakeService.this::onGestureSettingsChanged);
+            }
+        };
+        cr.registerContentObserver(
+                Settings.Global.getUriFor(SETTING_PEN_GESTURE_MASK), false, mSettingsObserver);
+
         mUEventObserver.startObserving(UEVENT_MATCH);
-        Slog.i(TAG, "Started magnetic-dock stylus wake observer");
+        Slog.i(TAG, "Started magnetic-dock stylus wake and gesture sync observer");
     }
 
     @Override
@@ -296,11 +375,12 @@ public final class StylusWakeService extends SystemService {
         final int newUserId = to.getUserIdentifier();
         mHandler.post(() -> safeRun(() -> {
             Slog.i(TAG, "User switching to " + newUserId + "; resetting stylus wake session");
+            mHandler.removeCallbacks(mAclSyncRunnable);
             finishSession();
-            mLastPenMac = null;
-            mDockState = DockState.UNKNOWN;
-            mConsecutiveFullCount = 0;
-            mFullSleepSent = false;
+            if (mDockState != DockState.DOCKED) {
+                mConsecutiveFullCount = 0;
+                mFullSleepSent = false;
+            }
             mLastSentCmd = null;
             mLastSentMs = -COOLDOWN_MS;
         }));
@@ -339,6 +419,7 @@ public final class StylusWakeService extends SystemService {
                 mFullSleepSent = false;
             } else if (state == BluetoothAdapter.STATE_OFF
                     || state == BluetoothAdapter.STATE_TURNING_OFF) {
+                mHandler.removeCallbacks(mAclSyncRunnable);
                 mConsecutiveFullCount = 0;
                 mFullSleepSent = false;
                 finishSession();
@@ -346,22 +427,91 @@ public final class StylusWakeService extends SystemService {
             return;
         }
 
-        if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(action)) {
-            int bondState = intent.getIntExtra(
-                    BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR);
-            if (bondState != BluetoothDevice.BOND_NONE) {
+        if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(action)) {
+            if (mDockState == DockState.DOCKED || !isBluetoothOn()) {
                 return;
             }
             BluetoothDevice dev = intent.getParcelableExtra(
                     BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+            if (dev == null || dev.getBondState() != BluetoothDevice.BOND_BONDED
+                    || !isPenProDevice(dev)) {
+                return;
+            }
+            mHandler.removeCallbacks(mAclSyncRunnable);
+            mHandler.postDelayed(mAclSyncRunnable, ACL_SYNC_DELAY_MS);
+            return;
+        }
+
+        if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(action)) {
+            int bondState = intent.getIntExtra(
+                    BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR);
+            BluetoothDevice dev = intent.getParcelableExtra(
+                    BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class);
+            if (bondState == BluetoothDevice.BOND_BONDED) {
+                if (mDockState != DockState.DOCKED && isBluetoothOn()
+                        && dev != null && isPenProDevice(dev) && dev.isConnected()) {
+                    mHandler.removeCallbacks(mAclSyncRunnable);
+                    mHandler.postDelayed(mAclSyncRunnable, ACL_SYNC_DELAY_MS);
+                }
+                return;
+            }
+            if (bondState != BluetoothDevice.BOND_NONE) {
+                return;
+            }
             if (dev != null && mLastPenMac != null
                     && mLastPenMac.equalsIgnoreCase(dev.getAddress())
                     && mDockState != DockState.DOCKED) {
                 mLastPenMac = null;
             }
             if (sameDevice(dev, mActiveDevice)) {
+                mHandler.removeCallbacks(mAclSyncRunnable);
                 finishSession();
             }
+        }
+    }
+
+    private void onGestureSettingsChanged() {
+        if (!SystemProperties.getBoolean(PROP_ENABLE, true) || !isBluetoothOn()) {
+            return;
+        }
+        if (mDockState == DockState.DOCKED) {
+            Slog.d(TAG, "Pen docked; deferring gesture config sync until undock");
+            return;
+        }
+        if (mDockState == DockState.UNKNOWN) {
+            long elapsedSinceBoot = SystemClock.elapsedRealtime() - mBootCompletedMs;
+            if (elapsedSinceBoot >= 0 && elapsedSinceBoot < BOOT_DOCK_SETTLE_MS) {
+                mHandler.removeCallbacks(mAclSyncRunnable);
+                mHandler.postDelayed(mAclSyncRunnable, BOOT_DOCK_SETTLE_MS - elapsedSinceBoot);
+                return;
+            }
+        }
+        BluetoothDevice target = resolveStylusDevice();
+        if (target == null || !target.isConnected() || !isPenProDevice(target)) {
+            return;
+        }
+
+        List<Command> cmds = new ArrayList<>(1);
+        addMaskCommandIfConfigured(cmds);
+        if (!cmds.isEmpty()) {
+            enqueueCommands(target, cmds);
+        }
+    }
+
+    private void syncPenProConfigIfConnected() {
+        if (!SystemProperties.getBoolean(PROP_ENABLE, true) || !isBluetoothOn()) {
+            return;
+        }
+        if (mDockState == DockState.DOCKED) {
+            return;
+        }
+        BluetoothDevice target = resolveStylusDevice();
+        if (target == null || !target.isConnected()) {
+            return;
+        }
+        List<Command> cmds = buildPenProConfigCommands(target);
+        if (!cmds.isEmpty()) {
+            enqueueCommands(target, cmds);
         }
     }
 
@@ -376,6 +526,7 @@ public final class StylusWakeService extends SystemService {
     private void onAttached(String mac, String chargingState) {
         boolean wasDocked = (mDockState == DockState.DOCKED);
         mDockState = DockState.DOCKED;
+        mHandler.removeCallbacks(mAclSyncRunnable);
 
         if (!TextUtils.isEmpty(mac) && !ZERO_MAC.equals(mac)) {
             String normalized = mac.toUpperCase(Locale.US);
@@ -395,7 +546,7 @@ public final class StylusWakeService extends SystemService {
         if ("Full".equalsIgnoreCase(chargingState)) {
             mConsecutiveFullCount++;
             if (mConsecutiveFullCount >= FULL_SLEEP_CONFIRM_COUNT && !mFullSleepSent) {
-                if (sendCommand(CMD_DOCK_SLEEP, "dock-sleep")) {
+                if (sendDockSleep()) {
                     mFullSleepSent = true;
                 } else {
                     mConsecutiveFullCount = 0;
@@ -413,64 +564,162 @@ public final class StylusWakeService extends SystemService {
             return;
         }
         mDockState = DockState.UNDOCKED;
+        mHandler.removeCallbacks(mAclSyncRunnable);
         mConsecutiveFullCount = 0;
         mFullSleepSent = false;
 
-        sendCommand(CMD_WAKE, "wake");
+        if (!SystemProperties.getBoolean(PROP_ENABLE, true)) {
+            Slog.d(TAG, "Disabled via " + PROP_ENABLE + "; skipping wake");
+            return;
+        }
+        if (!isBluetoothOn()) {
+            Slog.d(TAG, "Bluetooth unavailable; skipping wake");
+            return;
+        }
+        BluetoothDevice target = resolveStylusDevice();
+        if (target == null || !target.isConnected()) {
+            Slog.d(TAG, "No connected bonded stylus device found for wake (mac="
+                    + anonymizeMac(mLastPenMac) + ")");
+            if (target == null && mLastPenMac != null && findBondedByAddress(mLastPenMac) == null) {
+                mLastPenMac = null;
+            }
+            return;
+        }
+
+        List<Command> cmds = new ArrayList<>(2);
+        cmds.add(new Command(PAYLOAD_WAKE, "wake", CommandKind.WAKE));
+        cmds.addAll(buildPenProConfigCommands(target));
+        enqueueCommands(target, cmds);
     }
 
-    private boolean sendCommand(byte[] cmd, String label) {
+    private boolean sendDockSleep() {
         if (!SystemProperties.getBoolean(PROP_ENABLE, true)) {
-            Slog.d(TAG, "Disabled via " + PROP_ENABLE + "; skipping " + label);
+            Slog.d(TAG, "Disabled via " + PROP_ENABLE + "; skipping dock-sleep");
             return false;
         }
         if (!isBluetoothOn()) {
-            Slog.d(TAG, "Bluetooth unavailable; skipping " + label);
+            Slog.d(TAG, "Bluetooth unavailable; skipping dock-sleep");
             return false;
         }
-
         BluetoothDevice target = resolveStylusDevice();
         if (target == null || !target.isConnected()) {
-            Slog.d(TAG, "No connected bonded stylus device found for " + label
-                    + " (mac=" + anonymizeMac(mLastPenMac) + ")");
+            Slog.d(TAG, "No connected bonded stylus device found for dock-sleep (mac="
+                    + anonymizeMac(mLastPenMac) + ")");
             return false;
         }
+        return enqueueCommands(
+                target,
+                Collections.singletonList(
+                        new Command(PAYLOAD_DOCK_SLEEP, "dock-sleep", CommandKind.DOCK_SLEEP)));
+    }
 
+    private List<Command> buildPenProConfigCommands(BluetoothDevice target) {
+        if (!isPenProDevice(target)) {
+            return Collections.emptyList();
+        }
+        List<Command> cmds = new ArrayList<>(1);
+        addMaskCommandIfConfigured(cmds);
+        return cmds;
+    }
+
+    private void addMaskCommandIfConfigured(List<Command> out) {
+        ContentResolver cr = getContext().getContentResolver();
+        int mask = Settings.Global.getInt(cr, SETTING_PEN_GESTURE_MASK, -1);
+        if (mask < 0) {
+            return;
+        }
+        out.add(new Command(
+                new byte[] { 0x08, 0x06, (byte) (mask & 0x3F) },
+                "gesture-mask",
+                CommandKind.GESTURE_MASK));
+    }
+
+    private boolean enqueueCommands(BluetoothDevice target, List<Command> commands) {
+        if (commands.isEmpty()) {
+            return false;
+        }
         long now = SystemClock.elapsedRealtime();
+
         if (mActiveGatt != null && sameDevice(target, mActiveDevice)) {
-            if (Arrays.equals(mActiveCmd, cmd) || Arrays.equals(mPendingCmd, cmd)) {
-                Slog.d(TAG, "Duplicate FE41 " + label + " already active/queued; skipping");
+            Command first = commands.get(0);
+            if (first.kind == CommandKind.DOCK_SLEEP) {
+                if (mActiveCmd != null && mActiveCmd.kind == CommandKind.DOCK_SLEEP) {
+                    return true;
+                }
+                if (mActiveChar == null) {
+                    mCommandQueue.clear();
+                    mActiveCmd = first;
+                    mActiveStartMs = now;
+                    mRetried = false;
+                    refreshSessionTimeout();
+                    Slog.d(TAG, "Replaced pre-write FE41 command with dock-sleep");
+                    return true;
+                }
+                mCommandQueue.clear();
+                mCommandQueue.addLast(first);
                 return true;
             }
-            if (mActiveChar == null) {
-                mActiveCmd = cmd;
-                mActiveCmdLabel = label;
-                mActiveStartMs = now;
-                mPendingCmd = null;
-                mPendingCmdLabel = null;
-                acquireWakeLock();
-                mHandler.removeCallbacks(mSessionTimeoutRunnable);
-                mHandler.postDelayed(mSessionTimeoutRunnable, GATT_SESSION_TIMEOUT_MS);
-                Slog.d(TAG, "Replaced pre-write FE41 command with " + label
-                        + " (" + formatHex(cmd) + ")");
+
+            if (first.kind == CommandKind.WAKE) {
+                removeKindsFromQueue(CommandKind.DOCK_SLEEP);
+                if (mActiveChar == null) {
+                    if (mActiveCmd == null || mActiveCmd.kind != CommandKind.WAKE) {
+                        mActiveCmd = first;
+                        mActiveStartMs = now;
+                        mRetried = false;
+                    }
+                    mCommandQueue.clear();
+                    for (int i = 1; i < commands.size(); i++) {
+                        upsertQueuedCommand(commands.get(i));
+                    }
+                    refreshSessionTimeout();
+                    Slog.d(TAG, "Prepared pre-write FE41 wake + "
+                            + mCommandQueue.size() + " config cmd(s)");
+                    return true;
+                }
+
+                // A GATT session is already past service discovery; enqueue WAKE if needed,
+                // then upsert trailing config commands cleanly.
+                if (mActiveCmd == null || mActiveCmd.kind != CommandKind.WAKE) {
+                    removeKindsFromQueue(CommandKind.WAKE);
+                    mCommandQueue.addFirst(first);
+                }
+                for (int i = 1; i < commands.size(); i++) {
+                    upsertQueuedCommand(commands.get(i));
+                }
                 return true;
             }
-            mPendingCmd = cmd;
-            mPendingCmdLabel = label;
-            Slog.d(TAG, "Queued FE41 " + label + " (" + formatHex(cmd) + ") after "
-                    + mActiveCmdLabel);
+
+            // Config commands arriving while a session is active on this pen.
+            for (Command cmd : commands) {
+                if (mActiveChar == null && mActiveCmd != null && mActiveCmd.kind == cmd.kind) {
+                    mActiveCmd = cmd;
+                    mActiveStartMs = now;
+                    mRetried = false;
+                    refreshSessionTimeout();
+                } else if (mWriteInFlight && mActiveCmd != null && mActiveCmd.kind == cmd.kind
+                        && Arrays.equals(mActiveCmd.payload, cmd.payload)) {
+                    removeKindsFromQueue(cmd.kind);
+                } else {
+                    upsertQueuedCommand(cmd);
+                }
+            }
             return true;
         }
 
-        if (mLastSentCmd != null && Arrays.equals(cmd, mLastSentCmd)
-                && (now - mLastSentMs) < COOLDOWN_MS) {
-            Slog.d(TAG, "Within cooldown; skipping " + label);
-            return false;
+        if (commands.size() == 1) {
+            Command only = commands.get(0);
+            if (mLastSentCmd != null && Arrays.equals(only.payload, mLastSentCmd.payload)
+                    && (now - mLastSentMs) < COOLDOWN_MS) {
+                Slog.d(TAG, "Within cooldown; skipping " + only.label);
+                return false;
+            }
         }
 
         finishSession();
 
-        Slog.i(TAG, "Sending FE41 " + label + " (" + formatHex(cmd) + ") to "
+        Command first = commands.get(0);
+        Slog.i(TAG, "Sending FE41 " + first.label + " (" + formatHex(first.payload) + ") to "
                 + target.getAnonymizedAddress());
 
         BluetoothGatt gatt = target.connectGatt(
@@ -486,12 +735,79 @@ public final class StylusWakeService extends SystemService {
         }
         mActiveGatt = gatt;
         mActiveDevice = target;
-        mActiveCmd = cmd;
-        mActiveCmdLabel = label;
+        mActiveCmd = first;
+        mCommandQueue.clear();
+        for (int i = 1; i < commands.size(); i++) {
+            mCommandQueue.addLast(commands.get(i));
+        }
         mActiveStartMs = now;
         mRetried = false;
+        mWriteInFlight = false;
+        refreshSessionTimeout();
+        return true;
+    }
+
+    private void refreshSessionTimeout() {
         acquireWakeLock();
-        mHandler.postDelayed(mSessionTimeoutRunnable, GATT_SESSION_TIMEOUT_MS);
+        if (mHandler != null) {
+            mHandler.removeCallbacks(mSessionTimeoutRunnable);
+            mHandler.postDelayed(mSessionTimeoutRunnable, GATT_SESSION_TIMEOUT_MS);
+        }
+    }
+
+    private void removeKindsFromQueue(CommandKind kind) {
+        Iterator<Command> it = mCommandQueue.iterator();
+        while (it.hasNext()) {
+            if (it.next().kind == kind) {
+                it.remove();
+            }
+        }
+    }
+
+    private void upsertQueuedCommand(Command cmd) {
+        removeKindsFromQueue(cmd.kind);
+        mCommandQueue.addLast(cmd);
+    }
+
+    private boolean hasQueuedWake() {
+        for (Command cmd : mCommandQueue) {
+            if (cmd.kind == CommandKind.WAKE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Command pollQueuedByKind(CommandKind kind) {
+        Iterator<Command> it = mCommandQueue.iterator();
+        while (it.hasNext()) {
+            Command cmd = it.next();
+            if (cmd.kind == kind) {
+                it.remove();
+                return cmd;
+            }
+        }
+        return null;
+    }
+
+    private boolean replaceWithQueuedConfigIfSuperseded(String failureReason) {
+        if (mActiveGatt == null || mActiveChar == null
+                || mActiveCmd == null || !isConfigKind(mActiveCmd.kind)) {
+            return false;
+        }
+        Command newer = pollQueuedByKind(mActiveCmd.kind);
+        if (newer == null) {
+            return false;
+        }
+        if (failureReason != null) {
+            Slog.w(TAG, "FE41 " + mActiveCmd.label + " failed (" + failureReason
+                    + "); replacing with newer queued " + newer.label);
+        }
+        mActiveCmd = newer;
+        mActiveStartMs = SystemClock.elapsedRealtime();
+        mRetried = false;
+        refreshSessionTimeout();
+        sendActiveWrite();
         return true;
     }
 
@@ -499,70 +815,106 @@ public final class StylusWakeService extends SystemService {
         if (mActiveGatt == null || mActiveChar == null || mActiveCmd == null) {
             return;
         }
-        int rc = mActiveGatt.writeCharacteristic(
-                mActiveChar, mActiveCmd, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+        mWriteInFlight = true;
+        final int rc;
+        try {
+            rc = mActiveGatt.writeCharacteristic(
+                    mActiveChar, mActiveCmd.payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+        } catch (RuntimeException e) {
+            mWriteInFlight = false;
+            Slog.w(TAG, "writeCharacteristic threw for " + mActiveCmd.label, e);
+            failSession();
+            return;
+        }
         if (rc != BluetoothStatusCodes.SUCCESS) {
+            mWriteInFlight = false;
             retryOrFinish("writeCharacteristic rc=" + rc);
         }
     }
 
-    private boolean promotePendingCommand() {
-        if (mPendingCmd == null) {
+    private boolean promoteNextCommand() {
+        Command next = mCommandQueue.pollFirst();
+        if (next == null) {
             return false;
         }
-        mActiveCmd = mPendingCmd;
-        mActiveCmdLabel = mPendingCmdLabel;
-        mPendingCmd = null;
-        mPendingCmdLabel = null;
+        mActiveCmd = next;
         mActiveStartMs = SystemClock.elapsedRealtime();
         mRetried = false;
-        acquireWakeLock();
-        mHandler.removeCallbacks(mSessionTimeoutRunnable);
-        mHandler.postDelayed(mSessionTimeoutRunnable, GATT_SESSION_TIMEOUT_MS);
+        refreshSessionTimeout();
         sendActiveWrite();
         return true;
     }
 
     private void retryOrFinish(String reason) {
-        if (mPendingCmd != null && mActiveGatt != null && mActiveChar != null) {
-            Slog.w(TAG, "FE41 " + mActiveCmdLabel + " failed (" + reason
-                    + "); promoting queued " + mPendingCmdLabel);
-            promotePendingCommand();
+        String label = (mActiveCmd != null) ? mActiveCmd.label : "unknown";
+        if (hasQueuedWake() && mActiveGatt != null && mActiveChar != null) {
+            while (!mCommandQueue.isEmpty() && mCommandQueue.peekFirst().kind != CommandKind.WAKE) {
+                mCommandQueue.pollFirst();
+            }
+            if (!mCommandQueue.isEmpty()) {
+                Slog.w(TAG, "FE41 " + label + " failed (" + reason + "); promoting queued wake");
+                promoteNextCommand();
+                return;
+            }
+        }
+        if (replaceWithQueuedConfigIfSuperseded(reason)) {
             return;
         }
         if (!mRetried && mActiveGatt != null && mActiveChar != null && mActiveCmd != null) {
             mRetried = true;
-            Slog.w(TAG, "FE41 " + mActiveCmdLabel + " write failed (" + reason
+            Slog.w(TAG, "FE41 " + label + " write failed (" + reason
                     + "); retrying in " + WRITE_RETRY_DELAY_MS + " ms");
             mHandler.postDelayed(mRetryWriteRunnable, WRITE_RETRY_DELAY_MS);
         } else {
             String macStr = (mActiveDevice != null)
                     ? anonymizeMac(mActiveDevice.getAddress())
                     : "null";
-            Slog.w(TAG, "FE41 " + mActiveCmdLabel + " failed for " + macStr
-                    + " (" + reason + ")");
+            Slog.w(TAG, "FE41 " + label + " failed for " + macStr + " (" + reason + ")");
             failSession();
         }
     }
 
     private void failSession() {
-        boolean wasDockSleep = Arrays.equals(mActiveCmd, CMD_DOCK_SLEEP);
-        byte[] pendingCmd = mPendingCmd;
-        String pendingLabel = mPendingCmdLabel;
+        boolean wasDockSleep = (mActiveCmd != null && mActiveCmd.kind == CommandKind.DOCK_SLEEP);
+        BluetoothDevice device = mActiveDevice;
+        List<Command> recovery = extractFromWake(mCommandQueue);
         finishSession();
         if (wasDockSleep) {
             mConsecutiveFullCount = 0;
             mFullSleepSent = false;
         }
-        if (pendingCmd != null) {
-            sendCommand(pendingCmd, pendingLabel);
+        if (!recovery.isEmpty() && isBluetoothOn()) {
+            BluetoothDevice target = (device != null && device.isConnected())
+                    ? device
+                    : resolveStylusDevice();
+            if (target != null && target.isConnected()) {
+                enqueueCommands(target, recovery);
+            }
         }
+    }
+
+    private static List<Command> extractFromWake(ArrayDeque<Command> queue) {
+        if (queue.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Command> out = new ArrayList<>();
+        boolean foundWake = false;
+        for (Command cmd : queue) {
+            if (cmd.kind == CommandKind.WAKE) {
+                foundWake = true;
+            }
+            if (foundWake) {
+                out.add(cmd);
+            }
+        }
+        return out;
     }
 
     private void finishSession() {
         if (mHandler != null) {
             mHandler.removeCallbacks(mSessionTimeoutRunnable);
             mHandler.removeCallbacks(mRetryWriteRunnable);
+            mHandler.removeCallbacks(mNextWriteRunnable);
         }
         BluetoothGatt g = mActiveGatt;
         mActiveGatt = null;
@@ -579,11 +931,43 @@ public final class StylusWakeService extends SystemService {
         mActiveChar = null;
         mActiveDevice = null;
         mActiveCmd = null;
-        mActiveCmdLabel = null;
-        mPendingCmd = null;
-        mPendingCmdLabel = null;
+        mCommandQueue.clear();
         mRetried = false;
+        mWriteInFlight = false;
         releaseWakeLock();
+    }
+
+    private boolean isPenProDevice(BluetoothDevice device) {
+        if (device == null) {
+            return false;
+        }
+        String address = device.getAddress();
+        if (mInputManager != null && !TextUtils.isEmpty(address)) {
+            for (int id : mInputManager.getInputDeviceIds()) {
+                InputDevice input = mInputManager.getInputDevice(id);
+                if (input == null || input.getVendorId() != PEN_VENDOR_ID) {
+                    continue;
+                }
+                if (!address.equalsIgnoreCase(input.getBluetoothAddress())) {
+                    continue;
+                }
+                int pid = input.getProductId();
+                if (pid == PEN_PRODUCT_ID_PRO_2) {
+                    return true;
+                }
+                if (pid == PEN_PRODUCT_ID_PLUS) {
+                    return false;
+                }
+            }
+        }
+        String name = device.getName();
+        if (name == null) {
+            return false;
+        }
+        if (name.regionMatches(true, 0, PEN_PLUS_NAME_PREFIX, 0, PEN_PLUS_NAME_PREFIX.length())) {
+            return false;
+        }
+        return name.regionMatches(true, 0, PEN_PRO_NAME_PREFIX, 0, PEN_PRO_NAME_PREFIX.length());
     }
 
     private BluetoothDevice resolveStylusDevice() {
@@ -677,6 +1061,10 @@ public final class StylusWakeService extends SystemService {
             }
         }
         return null;
+    }
+
+    private static boolean isConfigKind(CommandKind kind) {
+        return kind == CommandKind.GESTURE_MASK;
     }
 
     private static boolean isStylusDevice(BluetoothDevice device) {
