@@ -24,6 +24,7 @@ import android.util.Log
 import androidx.preference.PreferenceManager
 import org.lineageos.malbec.parts.Constants
 import org.lineageos.malbec.parts.R
+import org.lineageos.malbec.parts.gesture.GestureBinder
 
 /**
  * "You left your pen behind."
@@ -210,6 +211,12 @@ class PenPresenceWatcher(
             StylusMetadataTagger.hasBondedButtonMappedPen(context)
         ) {
             prefs.edit().putBoolean(Constants.PREF_PEN_BUTTONS_EVER_SEEN, true).apply()
+        }
+        if (StylusMetadataTagger.isPenPro2Connected(context) ||
+            StylusMetadataTagger.hasBondedPenPro2(context)
+        ) {
+            prefs.edit().putBoolean(Constants.PREF_PEN_PRO2_EVER_SEEN, true).apply()
+            GestureBinder.publishPenPro2GestureMask(context)
         }
     }
 

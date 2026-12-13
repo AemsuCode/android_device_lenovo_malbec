@@ -59,13 +59,15 @@
 # device (InputGestureManager.getCustomGestureForKeyEvent, :499-513). The F-key
 # range is therefore allocated across BOTH input devices, and the two files must
 # stay disjoint:
-#     F13..F16, F18  Bluetooth pen (Vendor_17ef_Product_617f.kl)
+#     F13..F16, F18  Bluetooth pen (Vendor_17ef_Product_617f.kl; F14/F18 shared
+#                    with Vendor_17ef_Product_622e.kl)
 #     F17            this keyboard, touchpad key (F7 keycap)
 #     F19, F20       this keyboard, APP1 / APP2
 #     F21            this keyboard, split-screen key (F10 keycap)
 #     F22            this keyboard, PC-link key (F11 keycap)
 #     F23            this keyboard, Fn + APP1 (search)
 #     F24            this keyboard, full-screen key (F9 keycap) — see :718
+#     PROG_RED..BLUE Pen Pro 2 gestures (Vendor_17ef_Product_622e.kl) — see below
 #   (⚠️ this list said "F21..F24 unallocated" for four sessions after they were
 #    allocated. Nothing free remains.)
 #
@@ -473,10 +475,13 @@ key 377   TV
 # key 395 "KEY_LIST"
 # key 396 "KEY_MEMO"
 key 397   CALENDAR
-key 398   PROG_RED
-key 399   PROG_GREEN
-key 400   PROG_YELLOW
-key 401   PROG_BLUE
+# Scancodes 398..401 (KEY_RED..KEY_BLUE) are DELIBERATELY unmapped, like
+# scancodes 183..194 above: Pen Pro 2 gestures (Vendor_17ef_Product_622e.kl)
+# use PROG_RED..PROG_BLUE, and custom gestures match on keycode alone.
+# key 398   PROG_RED
+# key 399   PROG_GREEN
+# key 400   PROG_YELLOW
+# key 401   PROG_BLUE
 key 402   CHANNEL_UP
 key 403   CHANNEL_DOWN
 # key 404 "KEY_FIRST"

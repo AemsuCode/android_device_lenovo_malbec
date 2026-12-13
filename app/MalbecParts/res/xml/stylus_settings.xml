@@ -38,6 +38,42 @@
 
     </PreferenceCategory>
 
+    <PreferenceCategory
+        android:key="cat_pen_pro2_gestures"
+        android:title="@string/pen_pro2_gestures_category">
+
+        <Preference
+            android:key="pen_pro2_double_tap"
+            android:title="@string/pen_pro2_double_tap"
+            android:persistent="false" />
+
+        <Preference
+            android:key="pen_pro2_slide_up"
+            android:title="@string/pen_pro2_slide_up"
+            android:persistent="false" />
+
+        <Preference
+            android:key="pen_pro2_slide_down"
+            android:title="@string/pen_pro2_slide_down"
+            android:persistent="false" />
+
+        <Preference
+            android:key="pen_pro2_squeeze"
+            android:title="@string/pen_pro2_squeeze"
+            android:persistent="false" />
+
+        <Preference
+            android:key="pen_pro2_tail_button"
+            android:title="@string/pen_pro2_tail_button"
+            android:persistent="false" />
+
+        <com.android.settingslib.widget.FooterPreference
+            android:key="pen_pro2_gestures_footer"
+            android:title="@string/pen_pro2_gestures_footer"
+            android:selectable="false" />
+
+    </PreferenceCategory>
+
     <!-- The folio keyboard's reassignable keys. Merged into this page rather
          than living behind Settings > System > Keyboard > Physical keyboard >
          Advanced keyboard settings: this page is already called "Stylus and

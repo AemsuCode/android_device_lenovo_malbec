@@ -12,7 +12,7 @@ object Constants {
     const val TAG = "MalbecParts"
 
     /**
-     * The F-keys the two keylayouts emit. See
+     * The F-keys the pen and keyboard keylayouts emit. See
      * device/lenovo/malbec/keylayout/Vendor_17ef_Product_617f.kl for the full
      * derivation of why F13..F24 and not STYLUS_BUTTON_* or MACRO_*.
      *
@@ -24,6 +24,13 @@ object Constants {
     const val KEY_PEN_TWO_CLICK = KeyEvent.KEYCODE_F14
     const val KEY_PEN_THREE_CLICK = KeyEvent.KEYCODE_F15
     const val KEY_PEN_LONG_CLICK = KeyEvent.KEYCODE_F16
+
+    // Pen Pro 2 (17ef:622e) barrel gestures & tail button use PROG_RED..PROG_BLUE so
+    // F13..F24 stay collision-free between Pen Plus and the folio keyboard.
+    const val KEY_PEN_PRO2_SLIDE_UP = KeyEvent.KEYCODE_PROG_RED
+    const val KEY_PEN_PRO2_SLIDE_DOWN = KeyEvent.KEYCODE_PROG_GREEN
+    const val KEY_PEN_PRO2_SQUEEZE = KeyEvent.KEYCODE_PROG_YELLOW
+    const val KEY_PEN_PRO2_TAIL_BUTTON = KeyEvent.KEYCODE_PROG_BLUE
 
     /*
      * ⚠️ HID usage 0x0c0604 (stock name PEN_PRESS_CLICK) is deliberately NOT
@@ -149,6 +156,11 @@ object Constants {
     const val PREF_PEN_TWO_CLICK = "pen_two_click"
     const val PREF_PEN_THREE_CLICK = "pen_three_click"
     const val PREF_PEN_LONG_CLICK = "pen_long_click"
+    const val PREF_PEN_PRO2_DOUBLE_TAP = "pen_pro2_double_tap"
+    const val PREF_PEN_PRO2_SLIDE_UP = "pen_pro2_slide_up"
+    const val PREF_PEN_PRO2_SLIDE_DOWN = "pen_pro2_slide_down"
+    const val PREF_PEN_PRO2_SQUEEZE = "pen_pro2_squeeze"
+    const val PREF_PEN_PRO2_TAIL_BUTTON = "pen_pro2_tail_button"
     const val PREF_KEYBOARD_TOUCHPAD = "keyboard_touchpad"
     const val PREF_KEYBOARD_APP1 = "keyboard_app1"
     const val PREF_KEYBOARD_APP2 = "keyboard_app2"
@@ -162,13 +174,23 @@ object Constants {
     const val PREF_PEN_LAST_SEEN = "pen_last_seen"
     const val PREF_FOLIO_EVER_SEEN = "folio_ever_seen"
     const val PREF_PEN_BUTTONS_EVER_SEEN = "pen_buttons_ever_seen"
+    const val PREF_PEN_PRO2_EVER_SEEN = "pen_pro2_ever_seen"
 
     const val PREF_TOUCH_MODE = "touch_mode"
     const val PREF_GESTURE_WAKE = "gesture_wake"
     const val PREF_REFRESH_RATE = "refresh_rate"
 
+    /** Settings.Global key shared with StylusWakeService for FE41 sync. */
+    const val SETTING_PEN_GESTURE_MASK = "malbec_pen_gesture_mask"
+    const val PEN_MASK_DOUBLE_TAP = 0x01
+    const val PEN_MASK_SLIDE_UP = 0x04
+    const val PEN_MASK_SLIDE_DOWN = 0x08
+    const val PEN_MASK_SQUEEZE = 0x10
+    const val PEN_MASK_TAIL_BUTTON = 0x20
+
     /** Category keys inside the preference XML, for show/hide. */
     const val PREF_CAT_PEN_BUTTONS = "cat_pen_buttons"
+    const val PREF_CAT_PEN_PRO2_GESTURES = "cat_pen_pro2_gestures"
     const val PREF_CAT_KEYBOARD_KEYS = "cat_keyboard_keys"
 
     /**
@@ -180,6 +202,21 @@ object Constants {
         PREF_PEN_TWO_CLICK to KEY_PEN_TWO_CLICK,
         PREF_PEN_THREE_CLICK to KEY_PEN_THREE_CLICK,
         PREF_PEN_LONG_CLICK to KEY_PEN_LONG_CLICK,
+    )
+
+    val PEN_PRO2_EXTRA_TRIGGERS = listOf(
+        PREF_PEN_PRO2_SLIDE_UP to KEY_PEN_PRO2_SLIDE_UP,
+        PREF_PEN_PRO2_SLIDE_DOWN to KEY_PEN_PRO2_SLIDE_DOWN,
+        PREF_PEN_PRO2_SQUEEZE to KEY_PEN_PRO2_SQUEEZE,
+        PREF_PEN_PRO2_TAIL_BUTTON to KEY_PEN_PRO2_TAIL_BUTTON,
+    )
+
+    val PEN_PRO2_MASK_BITS = listOf(
+        PREF_PEN_TWO_CLICK to PEN_MASK_DOUBLE_TAP,
+        PREF_PEN_PRO2_SLIDE_UP to PEN_MASK_SLIDE_UP,
+        PREF_PEN_PRO2_SLIDE_DOWN to PEN_MASK_SLIDE_DOWN,
+        PREF_PEN_PRO2_SQUEEZE to PEN_MASK_SQUEEZE,
+        PREF_PEN_PRO2_TAIL_BUTTON to PEN_MASK_TAIL_BUTTON,
     )
 
     val KEYBOARD_KEYS = listOf(
@@ -246,7 +283,7 @@ object Constants {
         PREF_KEYBOARD_SEARCH to "search",
     )
 
-    val ALL_TRIGGERS = PEN_BUTTONS + KEYBOARD_KEYS
+    val ALL_TRIGGERS = PEN_BUTTONS + PEN_PRO2_EXTRA_TRIGGERS + KEYBOARD_KEYS
 
     /**
      * The stylus's Bluetooth HID identity. Matched on VID/PID rather than name
@@ -259,6 +296,8 @@ object Constants {
     val PEN_PRODUCT_IDS = setOf(PEN_PRODUCT_ID, PEN_PRODUCT_ID_PRO_2)
     /** Pens with a verified vendor keylayout mapping BT side buttons to F13..F16. */
     val PEN_BUTTON_PRODUCT_IDS = setOf(PEN_PRODUCT_ID)
+    /** Tab Pen Pro 2 models supporting barrel gestures and tail button. */
+    val PEN_PRO2_PRODUCT_IDS = setOf(PEN_PRODUCT_ID_PRO_2)
 
     /** The folio keyboard, same vendor. Its capability table is stock's
      *  system/usr/kb-type-config/lenovo_keyboard.xml entry 17ef:62b2. */

@@ -26,6 +26,15 @@
     <string name="pen_three_click">Triple click</string>
     <string name="pen_long_click">Press and hold</string>
 
+    <!-- Pen Pro 2 barrel gestures and tail button -->
+    <string name="pen_pro2_gestures_category">Pen gestures</string>
+    <string name="pen_pro2_double_tap">Double-tap</string>
+    <string name="pen_pro2_slide_up">Slide up</string>
+    <string name="pen_pro2_slide_down">Slide down</string>
+    <string name="pen_pro2_squeeze">Squeeze</string>
+    <string name="pen_pro2_tail_button">Tail button</string>
+    <string name="pen_pro2_gestures_footer">Capacitive barrel gestures and tail button on the Tab Pen Pro 2. Actions set to Nothing are disabled on the pen itself so accidental touches do not vibrate or trigger.</string>
+
     <!-- Out-of-range alert -->
     <string name="pen_alert_category">If you leave the pen behind</string>
     <string name="pen_lost_alert_title">Alert me</string>

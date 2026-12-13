@@ -52,13 +52,15 @@ class StylusSettingsFragment : SettingsBasePreferenceFragment() {
 
         for ((prefKey, _) in Constants.ALL_TRIGGERS) {
             findPreference<Preference>(prefKey)?.setOnPreferenceClickListener { pref ->
-                startActivity(
-                    Intent(requireContext(), ActionPickerActivity::class.java)
-                        .putExtra(ActionPickerActivity.EXTRA_PREF_KEY, prefKey)
-                        .putExtra(ActionPickerActivity.EXTRA_TITLE, pref.title?.toString())
-                )
+                openActionPicker(prefKey, pref.title?.toString())
                 true
             }
+        }
+
+        // Pen Pro 2 double-tap shares 0x0c0601 / F14 (PREF_PEN_TWO_CLICK) with Pen Plus.
+        findPreference<Preference>(Constants.PREF_PEN_PRO2_DOUBLE_TAP)?.setOnPreferenceClickListener { pref ->
+            openActionPicker(Constants.PREF_PEN_TWO_CLICK, pref.title?.toString())
+            true
         }
 
         findPreference<ListPreference>(Constants.PREF_TOUCH_MODE)?.apply {
@@ -132,6 +134,14 @@ class StylusSettingsFragment : SettingsBasePreferenceFragment() {
         refreshSummaries()
     }
 
+    private fun openActionPicker(prefKey: String, title: String?) {
+        startActivity(
+            Intent(requireContext(), ActionPickerActivity::class.java)
+                .putExtra(ActionPickerActivity.EXTRA_PREF_KEY, prefKey)
+                .putExtra(ActionPickerActivity.EXTRA_TITLE, title)
+        )
+    }
+
     /** VID/PID of the folio, matched the same way the pen is. */
     private fun isFolioAttached(): Boolean {
         val im = requireContext().getSystemService(android.hardware.input.InputManager::class.java)
@@ -149,6 +159,9 @@ class StylusSettingsFragment : SettingsBasePreferenceFragment() {
             val action = GestureBinder.actionFor(context, prefKey)
             findPreference<Preference>(prefKey)?.summary = getString(action.labelRes)
         }
+        val doubleTapAction = GestureBinder.actionFor(context, Constants.PREF_PEN_TWO_CLICK)
+        findPreference<Preference>(Constants.PREF_PEN_PRO2_DOUBLE_TAP)?.summary =
+            getString(doubleTapAction.labelRes)
 
         // Same rule as the pen category above, for the same reason: "does this
         // tablet have a folio" rather than "is it docked right now". Undocking
@@ -193,9 +206,10 @@ class StylusSettingsFragment : SettingsBasePreferenceFragment() {
 
         // The button bindings only mean anything once a button-mapped pen exists.
         // Hiding the category rather than showing dead rows is the same thing
-        // Settings does with its own stylus preferences, and keeps models without
-        // a verified side-button keylayout (e.g. 17ef:622e Tab Pen Pro 2) from
-        // exposing non-functional remapping rows.
+        // Settings does with its own stylus preferences, and keeps models
+        // without BT side buttons (e.g. 17ef:622e Tab Pen Pro 2, which uses
+        // the Pen gestures category below instead) from exposing non-functional
+        // button rows.
         //
         // ⚠️ "Once a button-mapped pen exists", not "while Bluetooth is on".
         // StylusMetadataTagger.hasBondedButtonMappedPen returns false whenever the
@@ -203,14 +217,37 @@ class StylusSettingsFragment : SettingsBasePreferenceFragment() {
         // PREF_PEN_BUTTONS_EVER_SEEN remembers once a mapped pen connects so the
         // owner's button configuration stays visible across BT off/on toggles while
         // the bindings themselves live in per-user input_gestures.xml.
-        if ((StylusMetadataTagger.isButtonMappedPenConnected(context) ||
-                StylusMetadataTagger.hasBondedButtonMappedPen(context)) &&
-            !prefs.getBoolean(Constants.PREF_PEN_BUTTONS_EVER_SEEN, false)
-        ) {
-            prefs.edit().putBoolean(Constants.PREF_PEN_BUTTONS_EVER_SEEN, true).apply()
+        updatePenCategoryVisibility(
+            prefs,
+            Constants.PREF_CAT_PEN_BUTTONS,
+            Constants.PREF_PEN_BUTTONS_EVER_SEEN,
+            StylusMetadataTagger.isButtonMappedPenConnected(context),
+            StylusMetadataTagger.hasBondedButtonMappedPen(context),
+        )
+        updatePenCategoryVisibility(
+            prefs,
+            Constants.PREF_CAT_PEN_PRO2_GESTURES,
+            Constants.PREF_PEN_PRO2_EVER_SEEN,
+            StylusMetadataTagger.isPenPro2Connected(context),
+            StylusMetadataTagger.hasBondedPenPro2(context),
+        )
+    }
+
+    private fun updatePenCategoryVisibility(
+        prefs: android.content.SharedPreferences,
+        categoryKey: String,
+        everSeenKey: String,
+        presentNow: Boolean,
+        bondedNow: Boolean,
+    ) {
+        if ((presentNow || bondedNow) && !prefs.getBoolean(everSeenKey, false)) {
+            prefs.edit().putBoolean(everSeenKey, true).apply()
+            if (everSeenKey == Constants.PREF_PEN_PRO2_EVER_SEEN) {
+                GestureBinder.publishPenPro2GestureMask(requireContext())
+            }
         }
-        val everSeenButtonPen = prefs.getBoolean(Constants.PREF_PEN_BUTTONS_EVER_SEEN, false)
-        findPreference<PreferenceCategory>(Constants.PREF_CAT_PEN_BUTTONS)?.isVisible =
-            StylusMetadataTagger.hasBondedButtonMappedPen(context) || everSeenButtonPen
+        val everSeen = prefs.getBoolean(everSeenKey, false)
+        findPreference<PreferenceCategory>(categoryKey)?.isVisible =
+            presentNow || bondedNow || everSeen
     }
 }

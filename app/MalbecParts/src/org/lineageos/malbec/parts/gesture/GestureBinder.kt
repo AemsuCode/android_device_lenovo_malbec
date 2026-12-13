@@ -9,9 +9,11 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.hardware.input.InputGestureData
 import android.hardware.input.InputManager
+import android.provider.Settings
 import android.util.Log
 import androidx.preference.PreferenceManager
 import org.lineageos.malbec.parts.Constants
+import org.lineageos.malbec.parts.stylus.StylusMetadataTagger
 
 /**
  * Turns the user's stored choices into framework state.
@@ -106,11 +108,8 @@ object GestureBinder {
 
         // 2. Add back what the user actually chose.
         for ((prefKey, keycode) in Constants.ALL_TRIGGERS) {
-            val action = actionFor(context, prefKey)
-            if (action.id == GestureAction.ID_NONE) continue
-            // "Launch app" with nothing picked yet is not a binding.
-            if (action.id == GestureAction.ID_LAUNCH_APP) continue
-            bind(im, keycode, action)
+            if (!isBound(context, prefKey)) continue
+            bind(im, keycode, actionFor(context, prefKey))
         }
 
         // 3. The reserved one, always on when the alert is enabled. It costs
@@ -124,6 +123,42 @@ object GestureBinder {
                 Constants.GESTURE_TYPE_PEN_LINK_GOING_AWAY,
             ),
         )
+
+        publishPenPro2GestureMask(context)
+    }
+
+    private fun isBound(context: Context, prefKey: String): Boolean {
+        val action = actionFor(context, prefKey)
+        // "Launch app" with nothing picked yet is not a binding.
+        return action.id != GestureAction.ID_NONE && action.id != GestureAction.ID_LAUNCH_APP
+    }
+
+    /**
+     * Publishes the bound Pen Pro 2 gesture bitmask to Settings.Global so
+     * StylusWakeService can suppress unbound gestures in the pen's firmware.
+     */
+    fun publishPenPro2GestureMask(context: Context) {
+        var mask = 0
+        for ((prefKey, bit) in Constants.PEN_PRO2_MASK_BITS) {
+            if (isBound(context, prefKey)) {
+                mask = mask or bit
+            }
+        }
+        runCatching {
+            val cr = context.contentResolver
+            val current = Settings.Global.getInt(cr, Constants.SETTING_PEN_GESTURE_MASK, -1)
+            if (current < 0 && mask == 0) {
+                val hasPro2 = prefs(context).getBoolean(Constants.PREF_PEN_PRO2_EVER_SEEN, false) ||
+                    StylusMetadataTagger.isPenPro2Connected(context) ||
+                    StylusMetadataTagger.hasBondedPenPro2(context)
+                if (!hasPro2) return
+            }
+            if (current != mask) {
+                Settings.Global.putInt(cr, Constants.SETTING_PEN_GESTURE_MASK, mask)
+            }
+        }.onFailure {
+            Log.w(TAG, "failed to publish ${Constants.SETTING_PEN_GESTURE_MASK}", it)
+        }
     }
 
     private fun bind(im: InputManager, keycode: Int, action: GestureAction) {

@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: The LineageOS Project
+# SPDX-License-Identifier: Apache-2.0
+#
+# Lenovo Tab Pen Pro 2 — Bluetooth HID Consumer Control gestures (17ef:622e).
+#
+# Measured on TB376FC with a real Tab Pen Pro 2 (0005:17EF:622E.0001):
+#   "Lenovo Tab Pen Pro 2 Consumer Control"  EV=13  KEY=KEY_UNKNOWN(240)
+#                                                   MSC=MSC_SCAN
+#
+# Why PROG_RED..PROG_BLUE (and F14 / F18) instead of stylus/macro/gamepad keys:
+#   - STYLUS_BUTTON_* is FORBIDDEN: EventHub classifies any non-TOUCH,
+#     non-ALPHAKEY keyboard with STYLUS_BUTTON_* as EXTERNAL_STYLUS, enabling
+#     BUTTON_FUSION on NVTCapacitivePen and latching a phantom button bit that
+#     breaks pen tapping. See Vendor_17ef_Product_617f.kl for the full trace.
+#   - MACRO_1..MACRO_4 are DEAD: PhoneWindowManager clears ACTION_PASS_TO_USER
+#     before dispatching to InputGestureManager.
+#   - BUTTON_1..16 are gamepad buttons (KeyEvent.isGamepadButton).
+#   - F13..F24 are completely full between Pen Plus (F13..F16, F18) and the
+#     folio keyboard (F17, F19..F24).
+#   - PROG_RED..PROG_BLUE (183..186) are non-system, non-wake, non-gamepad keys
+#     accepted by InputGestureManager.
+#
+# Usages verified live via getevent:
+#   0x0c0601  Double-tap (shares F14 with Pen Plus double-click)
+#   0x0c0605  BT link going away (shares F18, reserved for anti-loss watcher)
+#   0x0c0612  Slide down
+#   0x0c0613  Slide up
+#   0x0c0619  Squeeze press
+#   0x0c0623  Tail button press
+#
+# Release usages 0x0c0620 (squeeze release) and 0x0c0624 (tail button release)
+# are deliberately unmapped: the HID descriptor marks all Consumer Control
+# usages as 1-bit Relative (81 06), so each press usage already emits an
+# instant DOWN + UP pair.
+
+key usage 0x0c0601    F14
+key usage 0x0c0605    F18
+key usage 0x0c0612    PROG_GREEN
+key usage 0x0c0613    PROG_RED
+key usage 0x0c0619    PROG_YELLOW
+key usage 0x0c0623    PROG_BLUE
