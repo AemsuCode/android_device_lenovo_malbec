@@ -162,6 +162,10 @@ object Constants {
     const val PREF_PEN_PRO2_SQUEEZE = "pen_pro2_squeeze"
     const val PREF_PEN_PRO2_TAIL_BUTTON = "pen_pro2_tail_button"
     const val PREF_PEN_PRO2_SQUEEZE_FORCE = "pen_pro2_squeeze_force"
+    const val PREF_PEN_PRO2_HAPTICS_ENABLE = "pen_pro2_haptics_enable"
+    const val PREF_PEN_PRO2_HAPTIC_STYLE = "pen_pro2_haptic_style"
+    const val PREF_PEN_PRO2_HAPTIC_SOUND = "pen_pro2_haptic_sound"
+    const val PREF_PEN_PRO2_HAPTIC_LEVEL = "pen_pro2_haptic_level"
     const val PREF_KEYBOARD_TOUCHPAD = "keyboard_touchpad"
     const val PREF_KEYBOARD_APP1 = "keyboard_app1"
     const val PREF_KEYBOARD_APP2 = "keyboard_app2"
@@ -181,7 +185,7 @@ object Constants {
     const val PREF_GESTURE_WAKE = "gesture_wake"
     const val PREF_REFRESH_RATE = "refresh_rate"
 
-    /** Settings.Global keys shared with StylusWakeService for FE41 sync. */
+    /** Settings.Global keys shared with StylusWakeService for FE41 and haptic sync. */
     const val SETTING_PEN_GESTURE_MASK = "malbec_pen_gesture_mask"
     const val PEN_MASK_DOUBLE_TAP = 0x01
     const val PEN_MASK_SLIDE_UP = 0x04
@@ -189,10 +193,20 @@ object Constants {
     const val PEN_MASK_SQUEEZE = 0x10
     const val PEN_MASK_TAIL_BUTTON = 0x20
     const val SETTING_PEN_SQUEEZE_FORCE = "malbec_pen_squeeze_force"
+    const val SETTING_PEN_HAPTICS_ENABLE = "malbec_pen_haptics_enable"
+    const val SETTING_PEN_HAPTIC_STYLE = "malbec_pen_haptic_style"
+    const val SETTING_PEN_HAPTIC_SOUND = "malbec_pen_haptic_sound"
+    const val SETTING_PEN_HAPTIC_LEVEL = "malbec_pen_haptic_level"
+
+    const val DEFAULT_PEN_HAPTIC_LEVEL = 5
+    const val PEN_HAPTIC_QUIET_OFFSET = 5
+    val PEN_HAPTIC_BASE_STYLES = setOf(0, 32, 33, 34, 35, 36)
+    val PEN_HAPTIC_QUIET_STYLES = 37..41
 
     /** Category keys inside the preference XML, for show/hide. */
     const val PREF_CAT_PEN_BUTTONS = "cat_pen_buttons"
     const val PREF_CAT_PEN_PRO2_GESTURES = "cat_pen_pro2_gestures"
+    const val PREF_CAT_PEN_PRO2_HAPTICS = "cat_pen_pro2_haptics"
     const val PREF_CAT_KEYBOARD_KEYS = "cat_keyboard_keys"
 
     /**
@@ -442,4 +456,7 @@ object Constants {
      * there is deliberately no build.prop default to disagree with it.
      */
     const val PROP_GESTURE_WAKE = "persist.sys.malbec.gesture_wake"
+
+    /** Touch-driven pen haptics passthrough (/proc/haptics). */
+    const val PROP_PEN_HAPTICS = "persist.sys.malbec.pen_haptics"
 }

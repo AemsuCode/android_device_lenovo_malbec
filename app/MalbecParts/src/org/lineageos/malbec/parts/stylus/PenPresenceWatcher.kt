@@ -115,9 +115,10 @@ class PenPresenceWatcher(
                     val state = intent.getIntExtra(
                         BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.STATE_OFF
                     )
-                    // Rule 1: the adapter is going down. Everything disconnects;
-                    // none of it means the pen was left behind.
-                    if (state == BluetoothAdapter.STATE_TURNING_OFF ||
+                    if (state == BluetoothAdapter.STATE_ON) {
+                        StylusMetadataTagger.tagBondedPens(context)
+                        GestureBinder.publishPenPro2GestureMask(context)
+                    } else if (state == BluetoothAdapter.STATE_TURNING_OFF ||
                         state == BluetoothAdapter.STATE_OFF
                     ) {
                         cancelPending()
