@@ -37,4 +37,22 @@
         <item>90.0</item>
         <item>120.0</item>
     </string-array>
+
+    <string-array name="pen_squeeze_force_entries" translatable="false">
+        <item>@string/pen_squeeze_force_default</item>
+        <item>@string/pen_squeeze_force_1</item>
+        <item>@string/pen_squeeze_force_2</item>
+        <item>@string/pen_squeeze_force_3</item>
+        <item>@string/pen_squeeze_force_4</item>
+        <item>@string/pen_squeeze_force_5</item>
+    </string-array>
+
+    <string-array name="pen_squeeze_force_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>5</item>
+    </string-array>
 </resources>

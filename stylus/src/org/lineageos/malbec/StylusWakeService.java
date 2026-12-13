@@ -18,6 +18,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.database.ContentObserver;
 import android.hardware.input.InputManager;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.PowerManager;
@@ -50,11 +51,11 @@ import java.util.UUID;
  * <ul>
  *   <li>Undock ({@code UEVENT_TO=PEN_FRAMEWORK}, {@code TYPE=QI}, {@code ATTACHED=0}):
  *       writes {@code {0x05, 0x05}} ({@code wake}), followed on Pen Pro 2 by
- *       {@code {0x08, 0x06, mask}} if configured.</li>
+ *       {@code {0x08, 0x06, mask}} and {@code {0x08, 0x05, force}} if configured.</li>
  *   <li>Docked full charge ({@code ATTACHED=1}, 3 consecutive {@code CHARGING_STATE=Full}
  *       uevents): writes {@code {0x05, 0x03}} ({@code dock-sleep}) for deep sleep.</li>
- *   <li>Settings / reconnect sync: updates {@code {0x08, 0x06, mask}} while the
- *       Pen Pro 2 is connected and not docked.</li>
+ *   <li>Settings / reconnect sync: updates {@code {0x08, 0x06, mask}} and
+ *       {@code {0x08, 0x05, force}} while the Pen Pro 2 is connected and not docked.</li>
  * </ul>
  */
 public final class StylusWakeService extends SystemService {
@@ -62,6 +63,7 @@ public final class StylusWakeService extends SystemService {
 
     private static final String PROP_ENABLE = "persist.sys.malbec.stylus_wake_enable";
     private static final String SETTING_PEN_GESTURE_MASK = "malbec_pen_gesture_mask";
+    private static final String SETTING_PEN_SQUEEZE_FORCE = "malbec_pen_squeeze_force";
 
     private static final String UEVENT_MATCH = "UEVENT_TO=PEN_FRAMEWORK";
     private static final String ZERO_MAC = "00:00:00:00:00:00";
@@ -99,6 +101,7 @@ public final class StylusWakeService extends SystemService {
         WAKE,
         DOCK_SLEEP,
         GESTURE_MASK,
+        SQUEEZE_FORCE,
     }
 
     private static final class Command {
@@ -356,12 +359,17 @@ public final class StylusWakeService extends SystemService {
         ContentResolver cr = getContext().getContentResolver();
         mSettingsObserver = new ContentObserver(mHandler) {
             @Override
-            public void onChange(boolean selfChange) {
-                safeRun(StylusWakeService.this::onGestureSettingsChanged);
+            public void onChange(boolean selfChange, Uri uri) {
+                safeRun(() -> onSettingsChanged(uri));
             }
         };
-        cr.registerContentObserver(
-                Settings.Global.getUriFor(SETTING_PEN_GESTURE_MASK), false, mSettingsObserver);
+        for (String settingKey : new String[] {
+                SETTING_PEN_GESTURE_MASK,
+                SETTING_PEN_SQUEEZE_FORCE,
+        }) {
+            cr.registerContentObserver(
+                    Settings.Global.getUriFor(settingKey), false, mSettingsObserver);
+        }
 
         mUEventObserver.startObserving(UEVENT_MATCH);
         Slog.i(TAG, "Started magnetic-dock stylus wake and gesture sync observer");
@@ -470,7 +478,7 @@ public final class StylusWakeService extends SystemService {
         }
     }
 
-    private void onGestureSettingsChanged() {
+    private void onSettingsChanged(Uri uri) {
         if (!SystemProperties.getBoolean(PROP_ENABLE, true) || !isBluetoothOn()) {
             return;
         }
@@ -491,8 +499,15 @@ public final class StylusWakeService extends SystemService {
             return;
         }
 
-        List<Command> cmds = new ArrayList<>(1);
-        addMaskCommandIfConfigured(cmds);
+        String changedKey = (uri != null) ? uri.getLastPathSegment() : null;
+        List<Command> cmds = new ArrayList<>(2);
+        if (SETTING_PEN_GESTURE_MASK.equals(changedKey)) {
+            addMaskCommandIfConfigured(cmds);
+        } else if (SETTING_PEN_SQUEEZE_FORCE.equals(changedKey)) {
+            addSqueezeForceCommandIfConfigured(cmds);
+        } else {
+            cmds.addAll(buildPenProConfigCommands(target));
+        }
         if (!cmds.isEmpty()) {
             enqueueCommands(target, cmds);
         }
@@ -617,8 +632,9 @@ public final class StylusWakeService extends SystemService {
         if (!isPenProDevice(target)) {
             return Collections.emptyList();
         }
-        List<Command> cmds = new ArrayList<>(1);
+        List<Command> cmds = new ArrayList<>(2);
         addMaskCommandIfConfigured(cmds);
+        addSqueezeForceCommandIfConfigured(cmds);
         return cmds;
     }
 
@@ -632,6 +648,18 @@ public final class StylusWakeService extends SystemService {
                 new byte[] { 0x08, 0x06, (byte) (mask & 0x3F) },
                 "gesture-mask",
                 CommandKind.GESTURE_MASK));
+    }
+
+    private void addSqueezeForceCommandIfConfigured(List<Command> out) {
+        ContentResolver cr = getContext().getContentResolver();
+        int force = Settings.Global.getInt(cr, SETTING_PEN_SQUEEZE_FORCE, 0);
+        if (force < 1 || force > 5) {
+            return;
+        }
+        out.add(new Command(
+                new byte[] { 0x08, 0x05, (byte) force },
+                "squeeze-force",
+                CommandKind.SQUEEZE_FORCE));
     }
 
     private boolean enqueueCommands(BluetoothDevice target, List<Command> commands) {
@@ -1064,7 +1092,8 @@ public final class StylusWakeService extends SystemService {
     }
 
     private static boolean isConfigKind(CommandKind kind) {
-        return kind == CommandKind.GESTURE_MASK;
+        return kind == CommandKind.GESTURE_MASK
+                || kind == CommandKind.SQUEEZE_FORCE;
     }
 
     private static boolean isStylusDevice(BluetoothDevice device) {

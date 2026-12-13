@@ -161,6 +161,7 @@ object Constants {
     const val PREF_PEN_PRO2_SLIDE_DOWN = "pen_pro2_slide_down"
     const val PREF_PEN_PRO2_SQUEEZE = "pen_pro2_squeeze"
     const val PREF_PEN_PRO2_TAIL_BUTTON = "pen_pro2_tail_button"
+    const val PREF_PEN_PRO2_SQUEEZE_FORCE = "pen_pro2_squeeze_force"
     const val PREF_KEYBOARD_TOUCHPAD = "keyboard_touchpad"
     const val PREF_KEYBOARD_APP1 = "keyboard_app1"
     const val PREF_KEYBOARD_APP2 = "keyboard_app2"
@@ -180,13 +181,14 @@ object Constants {
     const val PREF_GESTURE_WAKE = "gesture_wake"
     const val PREF_REFRESH_RATE = "refresh_rate"
 
-    /** Settings.Global key shared with StylusWakeService for FE41 sync. */
+    /** Settings.Global keys shared with StylusWakeService for FE41 sync. */
     const val SETTING_PEN_GESTURE_MASK = "malbec_pen_gesture_mask"
     const val PEN_MASK_DOUBLE_TAP = 0x01
     const val PEN_MASK_SLIDE_UP = 0x04
     const val PEN_MASK_SLIDE_DOWN = 0x08
     const val PEN_MASK_SQUEEZE = 0x10
     const val PEN_MASK_TAIL_BUTTON = 0x20
+    const val SETTING_PEN_SQUEEZE_FORCE = "malbec_pen_squeeze_force"
 
     /** Category keys inside the preference XML, for show/hide. */
     const val PREF_CAT_PEN_BUTTONS = "cat_pen_buttons"

@@ -8,6 +8,7 @@ package org.lineageos.malbec.parts.stylus
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemProperties
+import android.provider.Settings
 import android.text.format.DateUtils
 import android.util.Log
 import androidx.preference.ListPreference
@@ -62,6 +63,21 @@ class StylusSettingsFragment : SettingsBasePreferenceFragment() {
             openActionPicker(Constants.PREF_PEN_TWO_CLICK, pref.title?.toString())
             true
         }
+
+        findPreference<ListPreference>(Constants.PREF_PEN_PRO2_SQUEEZE_FORCE)
+            ?.setOnPreferenceChangeListener { _, newValue ->
+                val force = (newValue as String).toIntOrNull()?.coerceIn(0, 5)
+                    ?: return@setOnPreferenceChangeListener false
+                runCatching {
+                    Settings.Global.putInt(
+                        requireContext().contentResolver,
+                        Constants.SETTING_PEN_SQUEEZE_FORCE,
+                        force,
+                    )
+                }.onFailure {
+                    Log.e(Constants.TAG, "could not write ${Constants.SETTING_PEN_SQUEEZE_FORCE}", it)
+                }.isSuccess
+            }
 
         findPreference<ListPreference>(Constants.PREF_TOUCH_MODE)?.apply {
             value = PenModeController.currentMode(requireContext())
@@ -231,6 +247,14 @@ class StylusSettingsFragment : SettingsBasePreferenceFragment() {
             StylusMetadataTagger.isPenPro2Connected(context),
             StylusMetadataTagger.hasBondedPenPro2(context),
         )
+
+        findPreference<ListPreference>(Constants.PREF_PEN_PRO2_SQUEEZE_FORCE)?.let {
+            it.value = Settings.Global.getInt(
+                context.contentResolver,
+                Constants.SETTING_PEN_SQUEEZE_FORCE,
+                0,
+            ).coerceIn(0, 5).toString()
+        }
     }
 
     private fun updatePenCategoryVisibility(
