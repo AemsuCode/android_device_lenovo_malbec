@@ -8,6 +8,7 @@ package org.lineageos.malbec.parts.stylus
 import android.content.Intent
 import android.os.Bundle
 import android.os.SystemProperties
+import android.provider.Settings
 import android.text.format.DateUtils
 import android.util.Log
 import androidx.preference.ListPreference
@@ -62,6 +63,106 @@ class StylusSettingsFragment : SettingsBasePreferenceFragment() {
             openActionPicker(Constants.PREF_PEN_TWO_CLICK, pref.title?.toString())
             true
         }
+
+        findPreference<ListPreference>(Constants.PREF_PEN_PRO2_SQUEEZE_FORCE)
+            ?.setOnPreferenceChangeListener { _, newValue ->
+                val force = (newValue as String).toIntOrNull()?.coerceIn(0, 5)
+                    ?: return@setOnPreferenceChangeListener false
+                runCatching {
+                    Settings.Global.putInt(
+                        requireContext().contentResolver,
+                        Constants.SETTING_PEN_SQUEEZE_FORCE,
+                        force,
+                    )
+                }.onFailure {
+                    Log.e(Constants.TAG, "could not write ${Constants.SETTING_PEN_SQUEEZE_FORCE}", it)
+                }.isSuccess
+            }
+
+        findPreference<SwitchPreferenceCompat>(Constants.PREF_PEN_PRO2_HAPTICS_ENABLE)
+            ?.setOnPreferenceChangeListener { _, newValue ->
+                val enabled = newValue as Boolean
+                val cr = requireContext().contentResolver
+                val saved = runCatching {
+                    Settings.Global.putInt(
+                        cr,
+                        Constants.SETTING_PEN_HAPTICS_ENABLE,
+                        if (enabled) 1 else 0,
+                    )
+                }.onFailure {
+                    Log.e(Constants.TAG, "could not write ${Constants.SETTING_PEN_HAPTICS_ENABLE}", it)
+                }.isSuccess
+                if (!saved) {
+                    return@setOnPreferenceChangeListener false
+                }
+                GestureBinder.setPenHapticsProp(enabled)
+                updateHapticChildrenEnabled(enabled, currentBaseHapticStyle(cr))
+                true
+            }
+
+        findPreference<ListPreference>(Constants.PREF_PEN_PRO2_HAPTIC_STYLE)
+            ?.setOnPreferenceChangeListener { _, newValue ->
+                val style = (newValue as String).toIntOrNull()
+                    ?: return@setOnPreferenceChangeListener false
+                if (style !in Constants.PEN_HAPTIC_BASE_STYLES) {
+                    return@setOnPreferenceChangeListener false
+                }
+                val cr = requireContext().contentResolver
+                val soundChecked = findPreference<SwitchPreferenceCompat>(
+                    Constants.PREF_PEN_PRO2_HAPTIC_SOUND
+                )?.isChecked ?: true
+                val saved = runCatching {
+                    // Materialise migrated quiet state before writing the base style so
+                    // StylusWakeService preserves Writing sound OFF on legacy 37..41 values.
+                    if (Settings.Global.getInt(cr, Constants.SETTING_PEN_HAPTIC_SOUND, -1) < 0 &&
+                        !soundChecked
+                    ) {
+                        Settings.Global.putInt(cr, Constants.SETTING_PEN_HAPTIC_SOUND, 0)
+                    }
+                    Settings.Global.putInt(cr, Constants.SETTING_PEN_HAPTIC_STYLE, style)
+                }.onFailure {
+                    Log.e(Constants.TAG, "could not write ${Constants.SETTING_PEN_HAPTIC_STYLE}", it)
+                }.isSuccess
+                if (saved) {
+                    if (style != 0) {
+                        GestureBinder.setPenHapticsProp(true)
+                    }
+                    val hapticsEnabled = findPreference<SwitchPreferenceCompat>(
+                        Constants.PREF_PEN_PRO2_HAPTICS_ENABLE
+                    )?.isChecked ?: true
+                    updateHapticChildrenEnabled(hapticsEnabled, style)
+                }
+                saved
+            }
+
+        findPreference<SwitchPreferenceCompat>(Constants.PREF_PEN_PRO2_HAPTIC_SOUND)
+            ?.setOnPreferenceChangeListener { _, newValue ->
+                val soundOn = newValue as Boolean
+                runCatching {
+                    Settings.Global.putInt(
+                        requireContext().contentResolver,
+                        Constants.SETTING_PEN_HAPTIC_SOUND,
+                        if (soundOn) 1 else 0,
+                    )
+                }.onFailure {
+                    Log.e(Constants.TAG, "could not write ${Constants.SETTING_PEN_HAPTIC_SOUND}", it)
+                }.isSuccess
+            }
+
+        findPreference<ListPreference>(Constants.PREF_PEN_PRO2_HAPTIC_LEVEL)
+            ?.setOnPreferenceChangeListener { _, newValue ->
+                val level = (newValue as String).toIntOrNull()?.coerceIn(1, 5)
+                    ?: return@setOnPreferenceChangeListener false
+                runCatching {
+                    Settings.Global.putInt(
+                        requireContext().contentResolver,
+                        Constants.SETTING_PEN_HAPTIC_LEVEL,
+                        level,
+                    )
+                }.onFailure {
+                    Log.e(Constants.TAG, "could not write ${Constants.SETTING_PEN_HAPTIC_LEVEL}", it)
+                }.isSuccess
+            }
 
         findPreference<ListPreference>(Constants.PREF_TOUCH_MODE)?.apply {
             value = PenModeController.currentMode(requireContext())
@@ -224,13 +325,69 @@ class StylusSettingsFragment : SettingsBasePreferenceFragment() {
             StylusMetadataTagger.isButtonMappedPenConnected(context),
             StylusMetadataTagger.hasBondedButtonMappedPen(context),
         )
-        updatePenCategoryVisibility(
+        val pro2Visible = updatePenCategoryVisibility(
             prefs,
             Constants.PREF_CAT_PEN_PRO2_GESTURES,
             Constants.PREF_PEN_PRO2_EVER_SEEN,
             StylusMetadataTagger.isPenPro2Connected(context),
             StylusMetadataTagger.hasBondedPenPro2(context),
         )
+
+        val cr = context.contentResolver
+        findPreference<ListPreference>(Constants.PREF_PEN_PRO2_SQUEEZE_FORCE)?.let {
+            it.value = Settings.Global.getInt(cr, Constants.SETTING_PEN_SQUEEZE_FORCE, 0)
+                .coerceIn(0, 5)
+                .toString()
+        }
+
+        val hapticsEnabled = Settings.Global.getInt(cr, Constants.SETTING_PEN_HAPTICS_ENABLE, 1) != 0
+        findPreference<SwitchPreferenceCompat>(Constants.PREF_PEN_PRO2_HAPTICS_ENABLE)?.isChecked =
+            hapticsEnabled
+
+        val rawStyle = Settings.Global.getInt(cr, Constants.SETTING_PEN_HAPTIC_STYLE, 0)
+        val baseStyle = normalizeBaseHapticStyle(rawStyle)
+        findPreference<ListPreference>(Constants.PREF_PEN_PRO2_HAPTIC_STYLE)?.let {
+            it.value = baseStyle.toString()
+        }
+
+        val soundRaw = Settings.Global.getInt(cr, Constants.SETTING_PEN_HAPTIC_SOUND, -1)
+        val soundOn = when {
+            soundRaw >= 0 -> soundRaw != 0
+            rawStyle in Constants.PEN_HAPTIC_QUIET_STYLES -> false
+            else -> true
+        }
+        findPreference<SwitchPreferenceCompat>(Constants.PREF_PEN_PRO2_HAPTIC_SOUND)?.isChecked =
+            soundOn
+
+        findPreference<ListPreference>(Constants.PREF_PEN_PRO2_HAPTIC_LEVEL)?.let {
+            it.value = Settings.Global.getInt(
+                cr,
+                Constants.SETTING_PEN_HAPTIC_LEVEL,
+                Constants.DEFAULT_PEN_HAPTIC_LEVEL,
+            ).coerceIn(1, Constants.DEFAULT_PEN_HAPTIC_LEVEL).toString()
+        }
+
+        updateHapticChildrenEnabled(hapticsEnabled, baseStyle)
+        findPreference<PreferenceCategory>(Constants.PREF_CAT_PEN_PRO2_HAPTICS)?.isVisible =
+            pro2Visible
+
+        GestureBinder.publishPenPro2HapticsProp(context, pro2Visible)
+    }
+
+    private fun currentBaseHapticStyle(cr: android.content.ContentResolver): Int =
+        normalizeBaseHapticStyle(Settings.Global.getInt(cr, Constants.SETTING_PEN_HAPTIC_STYLE, 0))
+
+    private fun normalizeBaseHapticStyle(rawStyle: Int): Int = when (rawStyle) {
+        in Constants.PEN_HAPTIC_BASE_STYLES -> rawStyle
+        in Constants.PEN_HAPTIC_QUIET_STYLES -> rawStyle - Constants.PEN_HAPTIC_QUIET_OFFSET
+        else -> 0
+    }
+
+    private fun updateHapticChildrenEnabled(hapticsEnabled: Boolean, baseStyle: Int) {
+        findPreference<Preference>(Constants.PREF_PEN_PRO2_HAPTIC_STYLE)?.isEnabled = hapticsEnabled
+        findPreference<Preference>(Constants.PREF_PEN_PRO2_HAPTIC_SOUND)?.isEnabled =
+            hapticsEnabled && baseStyle != 0
+        findPreference<Preference>(Constants.PREF_PEN_PRO2_HAPTIC_LEVEL)?.isEnabled = hapticsEnabled
     }
 
     private fun updatePenCategoryVisibility(
@@ -239,7 +396,7 @@ class StylusSettingsFragment : SettingsBasePreferenceFragment() {
         everSeenKey: String,
         presentNow: Boolean,
         bondedNow: Boolean,
-    ) {
+    ): Boolean {
         if ((presentNow || bondedNow) && !prefs.getBoolean(everSeenKey, false)) {
             prefs.edit().putBoolean(everSeenKey, true).apply()
             if (everSeenKey == Constants.PREF_PEN_PRO2_EVER_SEEN) {
@@ -247,7 +404,8 @@ class StylusSettingsFragment : SettingsBasePreferenceFragment() {
             }
         }
         val everSeen = prefs.getBoolean(everSeenKey, false)
-        findPreference<PreferenceCategory>(categoryKey)?.isVisible =
-            presentNow || bondedNow || everSeen
+        val visible = presentNow || bondedNow || everSeen
+        findPreference<PreferenceCategory>(categoryKey)?.isVisible = visible
+        return visible
     }
 }

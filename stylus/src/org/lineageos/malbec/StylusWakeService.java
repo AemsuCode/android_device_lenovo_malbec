@@ -18,6 +18,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.database.ContentObserver;
 import android.hardware.input.InputManager;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.PowerManager;
@@ -50,11 +51,12 @@ import java.util.UUID;
  * <ul>
  *   <li>Undock ({@code UEVENT_TO=PEN_FRAMEWORK}, {@code TYPE=QI}, {@code ATTACHED=0}):
  *       writes {@code {0x05, 0x05}} ({@code wake}), followed on Pen Pro 2 by
- *       {@code {0x08, 0x06, mask}} if configured.</li>
+ *       configured {@code FE41} gesture/squeeze settings and in-pen haptics.</li>
  *   <li>Docked full charge ({@code ATTACHED=1}, 3 consecutive {@code CHARGING_STATE=Full}
  *       uevents): writes {@code {0x05, 0x03}} ({@code dock-sleep}) for deep sleep.</li>
- *   <li>Settings / reconnect sync: updates {@code {0x08, 0x06, mask}} while the
- *       Pen Pro 2 is connected and not docked.</li>
+ *   <li>Settings / reconnect sync: updates {@code FE41} ({@code {0x08, 0x06, mask}},
+ *       {@code {0x08, 0x05, force}}) and {@code 00000000-000f-11e1-9ab4-0002a5d5c51b}
+ *       haptic characteristics while the Pen Pro 2 is connected and not docked.</li>
  * </ul>
  */
 public final class StylusWakeService extends SystemService {
@@ -62,6 +64,11 @@ public final class StylusWakeService extends SystemService {
 
     private static final String PROP_ENABLE = "persist.sys.malbec.stylus_wake_enable";
     private static final String SETTING_PEN_GESTURE_MASK = "malbec_pen_gesture_mask";
+    private static final String SETTING_PEN_SQUEEZE_FORCE = "malbec_pen_squeeze_force";
+    private static final String SETTING_PEN_HAPTICS_ENABLE = "malbec_pen_haptics_enable";
+    private static final String SETTING_PEN_HAPTIC_STYLE = "malbec_pen_haptic_style";
+    private static final String SETTING_PEN_HAPTIC_SOUND = "malbec_pen_haptic_sound";
+    private static final String SETTING_PEN_HAPTIC_LEVEL = "malbec_pen_haptic_level";
 
     private static final String UEVENT_MATCH = "UEVENT_TO=PEN_FRAMEWORK";
     private static final String ZERO_MAC = "00:00:00:00:00:00";
@@ -80,10 +87,28 @@ public final class StylusWakeService extends SystemService {
     private static final byte[] PAYLOAD_WAKE = new byte[] { 0x05, 0x05 };
     private static final byte[] PAYLOAD_DOCK_SLEEP = new byte[] { 0x05, 0x03 };
 
+    private static final UUID SVC_HAPTIC =
+            UUID.fromString("00000000-000f-11e1-9ab4-0002a5d5c51b");
+    private static final UUID CHAR_HAPTIC_CONTINUOUS =
+            UUID.fromString("00000006-000f-11e1-9ab4-0002a5d5c51b");
+    private static final UUID CHAR_HAPTIC_IMPACT =
+            UUID.fromString("00000008-000f-11e1-9ab4-0002a5d5c51b");
+    private static final UUID CHAR_HAPTIC_SWITCH =
+            UUID.fromString("0000000e-000f-11e1-9ab4-0002a5d5c51b");
+    private static final int HAPTIC_BASE_STYLE_MIN = 32;
+    private static final int HAPTIC_BASE_STYLE_MAX = 36;
+    private static final int HAPTIC_QUIET_OFFSET = 5;
+    private static final int DEFAULT_HAPTIC_LEVEL = 5;
+    private static final int IMPACT_HAPTIC_ENABLED = 3;
+    private static final int IMPACT_BRUSH_CHANGE = 4;
+
     private static final int FULL_SLEEP_CONFIRM_COUNT = 3;
     private static final long COOLDOWN_MS = 1_500L;
     private static final long WRITE_RETRY_DELAY_MS = 200L;
     private static final long POST_WAKE_CONFIG_DELAY_MS = 150L;
+    private static final long POST_NO_RESPONSE_SETTLE_MS = 300L;
+    private static final long POST_IMPACT_PRE_STOP_DELAY_MS = 200L;
+    private static final long POST_IMPACT_REARM_DELAY_MS = 400L;
     private static final long ACL_SYNC_DELAY_MS = 1_000L;
     private static final long BOOT_DOCK_SETTLE_MS = 2_000L;
     private static final long GATT_SESSION_TIMEOUT_MS = 5_000L;
@@ -99,17 +124,39 @@ public final class StylusWakeService extends SystemService {
         WAKE,
         DOCK_SLEEP,
         GESTURE_MASK,
+        SQUEEZE_FORCE,
+        HAPTIC_SWITCH,
+        HAPTIC_STOP_FOR_IMPACT,
+        HAPTIC_IMPACT,
+        HAPTIC_CONTINUOUS,
     }
 
     private static final class Command {
+        final UUID serviceUuid;
+        final UUID charUuid;
         final byte[] payload;
         final String label;
         final CommandKind kind;
+        final long postDelayMs;
+        long hapticBatchId;
 
         Command(byte[] payload, String label, CommandKind kind) {
+            this(SVC_LENOVO_PEN, CHAR_LENOVO_PEN_CMD, payload, label, kind, 0L);
+        }
+
+        Command(
+                UUID serviceUuid,
+                UUID charUuid,
+                byte[] payload,
+                String label,
+                CommandKind kind,
+                long postDelayMs) {
+            this.serviceUuid = serviceUuid;
+            this.charUuid = charUuid;
             this.payload = payload;
             this.label = label;
             this.kind = kind;
+            this.postDelayMs = postDelayMs;
         }
     }
 
@@ -129,12 +176,13 @@ public final class StylusWakeService extends SystemService {
 
     private BluetoothDevice mActiveDevice;
     private BluetoothGatt mActiveGatt;
-    private BluetoothGattCharacteristic mActiveChar;
+    private boolean mServicesReady;
     private Command mActiveCmd;
     private final ArrayDeque<Command> mCommandQueue = new ArrayDeque<>();
     private long mActiveStartMs;
     private boolean mRetried;
     private boolean mWriteInFlight;
+    private long mHapticBatchSeq;
 
     private Command mLastSentCmd;
     private long mLastSentMs = -COOLDOWN_MS;
@@ -144,24 +192,25 @@ public final class StylusWakeService extends SystemService {
             return;
         }
         String mac = (mActiveDevice != null) ? anonymizeMac(mActiveDevice.getAddress()) : "null";
+        String channel = (mActiveCmd != null && SVC_HAPTIC.equals(mActiveCmd.serviceUuid))
+                ? "HAPTIC"
+                : "FE41";
         String label = (mActiveCmd != null) ? mActiveCmd.label : "unknown";
-        Slog.w(TAG, "FE41 " + label + " timed out for " + mac);
+        Slog.w(TAG, channel + " " + label + " timed out for " + mac);
         failSession();
     });
 
     private final Runnable mRetryWriteRunnable = () -> safeRun(() -> {
-        if (mActiveGatt == null || mActiveChar == null || mActiveCmd == null) {
+        if (mActiveGatt == null || !mServicesReady || mActiveCmd == null) {
             return;
         }
-        if (hasQueuedWake()) {
-            promoteNextCommand();
-        } else if (!replaceWithQueuedConfigIfSuperseded(null)) {
+        if (!promoteSupersedingCommandIfAny(null)) {
             sendActiveWrite();
         }
     });
 
     private final Runnable mNextWriteRunnable = () -> safeRun(() -> {
-        if (mActiveGatt == null || mActiveChar == null) {
+        if (mActiveGatt == null || !mServicesReady) {
             return;
         }
         if (!promoteNextCommand()) {
@@ -226,6 +275,7 @@ public final class StylusWakeService extends SystemService {
                 }
                 if (status == BluetoothGatt.GATT_SUCCESS
                         && newState == BluetoothProfile.STATE_CONNECTED) {
+                    refreshSessionTimeout();
                     if (!gatt.discoverServices()) {
                         String macStr = (mActiveDevice != null)
                                 ? anonymizeMac(mActiveDevice.getAddress())
@@ -257,15 +307,8 @@ public final class StylusWakeService extends SystemService {
                     failSession();
                     return;
                 }
-                BluetoothGattService svc = gatt.getService(SVC_LENOVO_PEN);
-                BluetoothGattCharacteristic ch =
-                        (svc != null) ? svc.getCharacteristic(CHAR_LENOVO_PEN_CMD) : null;
-                if (ch == null) {
-                    Slog.w(TAG, "Stylus " + macStr + " does not expose FE40/FE41; skipping");
-                    finishSession();
-                    return;
-                }
-                mActiveChar = ch;
+                refreshSessionTimeout();
+                mServicesReady = true;
                 sendActiveWrite();
             });
         }
@@ -282,28 +325,47 @@ public final class StylusWakeService extends SystemService {
                     retryOrFinish("onCharacteristicWrite status=" + status);
                     return;
                 }
+                Command completed = mActiveCmd;
                 long now = SystemClock.elapsedRealtime();
                 long elapsedMs = now - mActiveStartMs;
                 String macStr = (mActiveDevice != null)
                         ? anonymizeMac(mActiveDevice.getAddress())
                         : "null";
-                String label = (mActiveCmd != null) ? mActiveCmd.label : "unknown";
-                Slog.i(TAG, "Sent FE41 " + label + " to " + macStr + " in " + elapsedMs + " ms");
-                mLastSentCmd = mActiveCmd;
+                String channel = (completed != null && SVC_HAPTIC.equals(completed.serviceUuid))
+                        ? "HAPTIC"
+                        : "FE41";
+                String label = (completed != null) ? completed.label : "unknown";
+                Slog.i(TAG, "Sent " + channel + " " + label + " to " + macStr
+                        + " in " + elapsedMs + " ms");
+                mLastSentCmd = completed;
                 mLastSentMs = now;
 
+                long delayMs = (completed != null) ? completed.postDelayMs : 0L;
+                if (mCommandQueue.isEmpty()
+                        && (characteristic.getProperties()
+                                & BluetoothGattCharacteristic.PROPERTY_WRITE) == 0) {
+                    delayMs = Math.max(delayMs, POST_NO_RESPONSE_SETTLE_MS);
+                }
                 if (mCommandQueue.isEmpty()) {
-                    finishSession();
+                    if (delayMs > 0L) {
+                        // WRITE_NO_RESPONSE completes locally when queued; wait before closing GATT.
+                        mActiveCmd = null;
+                        refreshSessionTimeout();
+                        mHandler.removeCallbacks(mNextWriteRunnable);
+                        mHandler.postDelayed(mNextWriteRunnable, delayMs);
+                    } else {
+                        finishSession();
+                    }
                     return;
                 }
 
                 Command next = mCommandQueue.peekFirst();
-                long delayMs = 0L;
-                if (mActiveCmd != null && mActiveCmd.kind == CommandKind.WAKE
+                if (completed != null && completed.kind == CommandKind.WAKE
                         && isConfigKind(next.kind)) {
-                    delayMs = POST_WAKE_CONFIG_DELAY_MS;
+                    delayMs = Math.max(delayMs, POST_WAKE_CONFIG_DELAY_MS);
                 }
                 if (delayMs > 0L) {
+                    mActiveCmd = null;
                     refreshSessionTimeout();
                     mHandler.removeCallbacks(mNextWriteRunnable);
                     mHandler.postDelayed(mNextWriteRunnable, delayMs);
@@ -320,7 +382,7 @@ public final class StylusWakeService extends SystemService {
 
     @Override
     public void onStart() {
-        // No exported binder API; coordinates dock/settings events with BLE FE41 writes.
+        // No exported binder API; coordinates dock/settings events with BLE FE41 and haptic writes.
     }
 
     @Override
@@ -356,12 +418,21 @@ public final class StylusWakeService extends SystemService {
         ContentResolver cr = getContext().getContentResolver();
         mSettingsObserver = new ContentObserver(mHandler) {
             @Override
-            public void onChange(boolean selfChange) {
-                safeRun(StylusWakeService.this::onGestureSettingsChanged);
+            public void onChange(boolean selfChange, Uri uri) {
+                safeRun(() -> onSettingsChanged(uri));
             }
         };
-        cr.registerContentObserver(
-                Settings.Global.getUriFor(SETTING_PEN_GESTURE_MASK), false, mSettingsObserver);
+        for (String settingKey : new String[] {
+                SETTING_PEN_GESTURE_MASK,
+                SETTING_PEN_SQUEEZE_FORCE,
+                SETTING_PEN_HAPTICS_ENABLE,
+                SETTING_PEN_HAPTIC_STYLE,
+                SETTING_PEN_HAPTIC_SOUND,
+                SETTING_PEN_HAPTIC_LEVEL,
+        }) {
+            cr.registerContentObserver(
+                    Settings.Global.getUriFor(settingKey), false, mSettingsObserver);
+        }
 
         mUEventObserver.startObserving(UEVENT_MATCH);
         Slog.i(TAG, "Started magnetic-dock stylus wake and gesture sync observer");
@@ -470,12 +541,12 @@ public final class StylusWakeService extends SystemService {
         }
     }
 
-    private void onGestureSettingsChanged() {
+    private void onSettingsChanged(Uri uri) {
         if (!SystemProperties.getBoolean(PROP_ENABLE, true) || !isBluetoothOn()) {
             return;
         }
         if (mDockState == DockState.DOCKED) {
-            Slog.d(TAG, "Pen docked; deferring gesture config sync until undock");
+            Slog.d(TAG, "Pen docked; deferring config sync until undock");
             return;
         }
         if (mDockState == DockState.UNKNOWN) {
@@ -491,8 +562,30 @@ public final class StylusWakeService extends SystemService {
             return;
         }
 
-        List<Command> cmds = new ArrayList<>(1);
-        addMaskCommandIfConfigured(cmds);
+        String changedKey = (uri != null) ? uri.getLastPathSegment() : null;
+        List<Command> cmds = new ArrayList<>();
+        if (SETTING_PEN_GESTURE_MASK.equals(changedKey)) {
+            addMaskCommandIfConfigured(cmds);
+        } else if (SETTING_PEN_SQUEEZE_FORCE.equals(changedKey)) {
+            addSqueezeForceCommandIfConfigured(cmds);
+        } else if (SETTING_PEN_HAPTICS_ENABLE.equals(changedKey)) {
+            addHapticConfigCommands(cmds, /* onlyIfConfigured= */ false, IMPACT_HAPTIC_ENABLED);
+        } else if (SETTING_PEN_HAPTIC_STYLE.equals(changedKey)) {
+            ContentResolver cr = getContext().getContentResolver();
+            int wireStyle = resolveWireContinuousStyle(
+                    Settings.Global.getInt(cr, SETTING_PEN_HAPTIC_STYLE, 0),
+                    Settings.Global.getInt(cr, SETTING_PEN_HAPTIC_SOUND, -1));
+            addHapticConfigCommands(
+                    cmds,
+                    /* onlyIfConfigured= */ false,
+                    (wireStyle > 0) ? IMPACT_BRUSH_CHANGE : 0);
+        } else if (SETTING_PEN_HAPTIC_SOUND.equals(changedKey)) {
+            addHapticConfigCommands(cmds, /* onlyIfConfigured= */ false, 0);
+        } else if (SETTING_PEN_HAPTIC_LEVEL.equals(changedKey)) {
+            addHapticConfigCommands(cmds, /* onlyIfConfigured= */ false, IMPACT_HAPTIC_ENABLED);
+        } else {
+            cmds.addAll(buildPenProConfigCommands(target));
+        }
         if (!cmds.isEmpty()) {
             enqueueCommands(target, cmds);
         }
@@ -617,8 +710,10 @@ public final class StylusWakeService extends SystemService {
         if (!isPenProDevice(target)) {
             return Collections.emptyList();
         }
-        List<Command> cmds = new ArrayList<>(1);
+        List<Command> cmds = new ArrayList<>(4);
         addMaskCommandIfConfigured(cmds);
+        addSqueezeForceCommandIfConfigured(cmds);
+        addHapticConfigCommands(cmds, /* onlyIfConfigured= */ true, /* previewImpactId= */ 0);
         return cmds;
     }
 
@@ -634,11 +729,129 @@ public final class StylusWakeService extends SystemService {
                 CommandKind.GESTURE_MASK));
     }
 
+    private void addSqueezeForceCommandIfConfigured(List<Command> out) {
+        ContentResolver cr = getContext().getContentResolver();
+        int force = Settings.Global.getInt(cr, SETTING_PEN_SQUEEZE_FORCE, 0);
+        if (force < 1 || force > 5) {
+            return;
+        }
+        out.add(new Command(
+                new byte[] { 0x08, 0x05, (byte) force },
+                "squeeze-force",
+                CommandKind.SQUEEZE_FORCE));
+    }
+
+    private void addHapticConfigCommands(
+            List<Command> out, boolean onlyIfConfigured, int previewImpactId) {
+        ContentResolver cr = getContext().getContentResolver();
+        int enableRaw = Settings.Global.getInt(cr, SETTING_PEN_HAPTICS_ENABLE, -1);
+        int rawStyle = Settings.Global.getInt(cr, SETTING_PEN_HAPTIC_STYLE, 0);
+        int soundRaw = Settings.Global.getInt(cr, SETTING_PEN_HAPTIC_SOUND, -1);
+        int level = clampHapticLevel(
+                Settings.Global.getInt(cr, SETTING_PEN_HAPTIC_LEVEL, DEFAULT_HAPTIC_LEVEL));
+        int wireStyle = resolveWireContinuousStyle(rawStyle, soundRaw);
+        if (onlyIfConfigured && enableRaw < 0 && wireStyle == 0) {
+            return;
+        }
+        if (enableRaw == 0) {
+            out.add(hapticContinuousStop(POST_NO_RESPONSE_SETTLE_MS));
+            out.add(hapticSwitch(false));
+            return;
+        }
+        out.add(hapticSwitch(true));
+        if (previewImpactId > 0) {
+            out.add(new Command(
+                    SVC_HAPTIC,
+                    CHAR_HAPTIC_CONTINUOUS,
+                    new byte[] { 0x00, 0x00, 0x00, 0x00 },
+                    "haptic-con-stop",
+                    CommandKind.HAPTIC_STOP_FOR_IMPACT,
+                    POST_IMPACT_PRE_STOP_DELAY_MS));
+            out.add(new Command(
+                    SVC_HAPTIC,
+                    CHAR_HAPTIC_IMPACT,
+                    new byte[] { (byte) previewImpactId, (byte) level, 0x01, 0x00, 0x00, 0x00 },
+                    "haptic-preview-" + previewImpactId,
+                    CommandKind.HAPTIC_IMPACT,
+                    (wireStyle > 0) ? POST_IMPACT_REARM_DELAY_MS : 0L));
+            if (wireStyle > 0) {
+                out.add(hapticContinuous(wireStyle, level));
+            }
+            return;
+        }
+        if (wireStyle > 0) {
+            out.add(hapticContinuous(wireStyle, level));
+        } else {
+            out.add(hapticContinuousStop(POST_NO_RESPONSE_SETTLE_MS));
+        }
+    }
+
+    private static Command hapticSwitch(boolean enabled) {
+        return new Command(
+                SVC_HAPTIC,
+                CHAR_HAPTIC_SWITCH,
+                new byte[] { (byte) (enabled ? 0x01 : 0x00) },
+                enabled ? "haptic-switch-on" : "haptic-switch-off",
+                CommandKind.HAPTIC_SWITCH,
+                0L);
+    }
+
+    private static Command hapticContinuous(int style, int level) {
+        return new Command(
+                SVC_HAPTIC,
+                CHAR_HAPTIC_CONTINUOUS,
+                new byte[] { (byte) style, (byte) level, 0x01, 0x01 },
+                "haptic-con",
+                CommandKind.HAPTIC_CONTINUOUS,
+                POST_NO_RESPONSE_SETTLE_MS);
+    }
+
+    private static Command hapticContinuousStop(long postDelayMs) {
+        return new Command(
+                SVC_HAPTIC,
+                CHAR_HAPTIC_CONTINUOUS,
+                new byte[] { 0x00, 0x00, 0x00, 0x00 },
+                "haptic-con-stop",
+                CommandKind.HAPTIC_CONTINUOUS,
+                postDelayMs);
+    }
+
+    private static int resolveWireContinuousStyle(int rawStyle, int soundRaw) {
+        if (rawStyle >= HAPTIC_BASE_STYLE_MIN && rawStyle <= HAPTIC_BASE_STYLE_MAX) {
+            return (soundRaw != 0) ? rawStyle : (rawStyle + HAPTIC_QUIET_OFFSET);
+        }
+        int quietMin = HAPTIC_BASE_STYLE_MIN + HAPTIC_QUIET_OFFSET;
+        int quietMax = HAPTIC_BASE_STYLE_MAX + HAPTIC_QUIET_OFFSET;
+        if (rawStyle >= quietMin && rawStyle <= quietMax) {
+            return (soundRaw == 1) ? (rawStyle - HAPTIC_QUIET_OFFSET) : rawStyle;
+        }
+        return 0;
+    }
+
+    private static int clampHapticLevel(int level) {
+        return Math.max(1, Math.min(5, level));
+    }
+
     private boolean enqueueCommands(BluetoothDevice target, List<Command> commands) {
         if (commands.isEmpty()) {
             return false;
         }
         long now = SystemClock.elapsedRealtime();
+
+        long batchId = 0L;
+        boolean hasHapticBatch = false;
+        boolean allHaptic = true;
+        for (Command cmd : commands) {
+            if (isHapticKind(cmd.kind)) {
+                if (batchId == 0L) {
+                    batchId = ++mHapticBatchSeq;
+                }
+                cmd.hapticBatchId = batchId;
+                hasHapticBatch = true;
+            } else {
+                allHaptic = false;
+            }
+        }
 
         if (mActiveGatt != null && sameDevice(target, mActiveDevice)) {
             Command first = commands.get(0);
@@ -646,7 +859,7 @@ public final class StylusWakeService extends SystemService {
                 if (mActiveCmd != null && mActiveCmd.kind == CommandKind.DOCK_SLEEP) {
                     return true;
                 }
-                if (mActiveChar == null) {
+                if (!mServicesReady) {
                     mCommandQueue.clear();
                     mActiveCmd = first;
                     mActiveStartMs = now;
@@ -662,7 +875,7 @@ public final class StylusWakeService extends SystemService {
 
             if (first.kind == CommandKind.WAKE) {
                 removeKindsFromQueue(CommandKind.DOCK_SLEEP);
-                if (mActiveChar == null) {
+                if (!mServicesReady) {
                     if (mActiveCmd == null || mActiveCmd.kind != CommandKind.WAKE) {
                         mActiveCmd = first;
                         mActiveStartMs = now;
@@ -678,21 +891,62 @@ public final class StylusWakeService extends SystemService {
                     return true;
                 }
 
-                // A GATT session is already past service discovery; enqueue WAKE if needed,
-                // then upsert trailing config commands cleanly.
+                // A GATT session is already past service discovery; replace any
+                // pending queue with WAKE (if not already active) + fresh config.
+                mCommandQueue.clear();
                 if (mActiveCmd == null || mActiveCmd.kind != CommandKind.WAKE) {
-                    removeKindsFromQueue(CommandKind.WAKE);
-                    mCommandQueue.addFirst(first);
+                    mCommandQueue.addLast(first);
                 }
                 for (int i = 1; i < commands.size(); i++) {
-                    upsertQueuedCommand(commands.get(i));
+                    mCommandQueue.addLast(commands.get(i));
                 }
                 return true;
             }
 
-            // Config commands arriving while a session is active on this pen.
+            if (hasHapticBatch) {
+                removeKindsFromQueue(CommandKind.HAPTIC_STOP_FOR_IMPACT);
+                removeKindsFromQueue(CommandKind.HAPTIC_IMPACT);
+                removeKindsFromQueue(CommandKind.HAPTIC_SWITCH);
+                removeKindsFromQueue(CommandKind.HAPTIC_CONTINUOUS);
+            }
+
+            if (hasHapticBatch && allHaptic) {
+                if (!mServicesReady && mActiveCmd != null && isHapticKind(mActiveCmd.kind)) {
+                    mActiveCmd = commands.get(0);
+                    mActiveStartMs = now;
+                    mRetried = false;
+                    refreshSessionTimeout();
+                    for (int i = 1; i < commands.size(); i++) {
+                        mCommandQueue.addLast(commands.get(i));
+                    }
+                } else {
+                    boolean skipLeadingSwitch = mWriteInFlight
+                            && mActiveCmd != null
+                            && mActiveCmd.kind == CommandKind.HAPTIC_SWITCH
+                            && commands.get(0).kind == CommandKind.HAPTIC_SWITCH
+                            && Arrays.equals(mActiveCmd.payload, commands.get(0).payload);
+                    for (int i = skipLeadingSwitch ? 1 : 0; i < commands.size(); i++) {
+                        mCommandQueue.addLast(commands.get(i));
+                    }
+                }
+                return true;
+            }
+
+            // Config commands (and any trailing haptic batch) arriving while active.
+            boolean hapticHandledInline = false;
             for (Command cmd : commands) {
-                if (mActiveChar == null && mActiveCmd != null && mActiveCmd.kind == cmd.kind) {
+                if (isHapticKind(cmd.kind)) {
+                    boolean skipFirstSwitch = !hapticHandledInline
+                            && mWriteInFlight
+                            && mActiveCmd != null
+                            && mActiveCmd.kind == CommandKind.HAPTIC_SWITCH
+                            && cmd.kind == CommandKind.HAPTIC_SWITCH
+                            && Arrays.equals(mActiveCmd.payload, cmd.payload);
+                    hapticHandledInline = true;
+                    if (!skipFirstSwitch) {
+                        mCommandQueue.addLast(cmd);
+                    }
+                } else if (!mServicesReady && mActiveCmd != null && mActiveCmd.kind == cmd.kind) {
                     mActiveCmd = cmd;
                     mActiveStartMs = now;
                     mRetried = false;
@@ -709,7 +963,11 @@ public final class StylusWakeService extends SystemService {
 
         if (commands.size() == 1) {
             Command only = commands.get(0);
-            if (mLastSentCmd != null && Arrays.equals(only.payload, mLastSentCmd.payload)
+            if (only.kind != CommandKind.HAPTIC_IMPACT
+                    && only.kind != CommandKind.HAPTIC_STOP_FOR_IMPACT
+                    && mLastSentCmd != null
+                    && only.kind == mLastSentCmd.kind
+                    && Arrays.equals(only.payload, mLastSentCmd.payload)
                     && (now - mLastSentMs) < COOLDOWN_MS) {
                 Slog.d(TAG, "Within cooldown; skipping " + only.label);
                 return false;
@@ -718,9 +976,11 @@ public final class StylusWakeService extends SystemService {
 
         finishSession();
 
+        String macStr = anonymizeMac(target.getAddress());
         Command first = commands.get(0);
-        Slog.i(TAG, "Sending FE41 " + first.label + " (" + formatHex(first.payload) + ") to "
-                + target.getAnonymizedAddress());
+        String firstChannel = SVC_HAPTIC.equals(first.serviceUuid) ? "HAPTIC" : "FE41";
+        Slog.i(TAG, "Sending " + firstChannel + " " + first.label + " ("
+                + formatHex(first.payload) + ") to " + macStr);
 
         BluetoothGatt gatt = target.connectGatt(
                 getContext(),
@@ -730,7 +990,7 @@ public final class StylusWakeService extends SystemService {
                 BluetoothDevice.PHY_LE_1M_MASK,
                 mHandler);
         if (gatt == null) {
-            Slog.w(TAG, "connectGatt() returned null for " + target.getAnonymizedAddress());
+            Slog.w(TAG, "connectGatt() returned null for " + macStr);
             return false;
         }
         mActiveGatt = gatt;
@@ -743,6 +1003,7 @@ public final class StylusWakeService extends SystemService {
         mActiveStartMs = now;
         mRetried = false;
         mWriteInFlight = false;
+        mServicesReady = false;
         refreshSessionTimeout();
         return true;
     }
@@ -769,9 +1030,18 @@ public final class StylusWakeService extends SystemService {
         mCommandQueue.addLast(cmd);
     }
 
-    private boolean hasQueuedWake() {
+    private boolean hasQueuedKind(CommandKind kind) {
         for (Command cmd : mCommandQueue) {
-            if (cmd.kind == CommandKind.WAKE) {
+            if (cmd.kind == kind) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasQueuedHapticFromOtherBatch(long batchId) {
+        for (Command cmd : mCommandQueue) {
+            if (isHapticKind(cmd.kind) && cmd.hapticBatchId != batchId) {
                 return true;
             }
         }
@@ -791,8 +1061,9 @@ public final class StylusWakeService extends SystemService {
     }
 
     private boolean replaceWithQueuedConfigIfSuperseded(String failureReason) {
-        if (mActiveGatt == null || mActiveChar == null
-                || mActiveCmd == null || !isConfigKind(mActiveCmd.kind)) {
+        if (mActiveGatt == null || !mServicesReady
+                || mActiveCmd == null || !isConfigKind(mActiveCmd.kind)
+                || isHapticKind(mActiveCmd.kind)) {
             return false;
         }
         Command newer = pollQueuedByKind(mActiveCmd.kind);
@@ -811,24 +1082,103 @@ public final class StylusWakeService extends SystemService {
         return true;
     }
 
+    private boolean promoteSupersedingCommandIfAny(String reason) {
+        if (mActiveGatt == null || !mServicesReady || mActiveCmd == null) {
+            return false;
+        }
+        String label = mActiveCmd.label;
+        String channel = SVC_HAPTIC.equals(mActiveCmd.serviceUuid) ? "HAPTIC" : "FE41";
+        if (mActiveCmd.kind != CommandKind.DOCK_SLEEP
+                && promoteFromKind(CommandKind.DOCK_SLEEP, channel, label, reason)) {
+            return true;
+        }
+        if (mActiveCmd.kind != CommandKind.WAKE
+                && promoteFromKind(CommandKind.WAKE, channel, label, reason)) {
+            return true;
+        }
+        if (replaceWithQueuedConfigIfSuperseded(reason)) {
+            return true;
+        }
+        if (isHapticKind(mActiveCmd.kind) && mActiveCmd.hapticBatchId > 0L
+                && hasQueuedHapticFromOtherBatch(mActiveCmd.hapticBatchId)) {
+            Iterator<Command> it = mCommandQueue.iterator();
+            while (it.hasNext()) {
+                if (it.next().hapticBatchId == mActiveCmd.hapticBatchId) {
+                    it.remove();
+                }
+            }
+            String detail = (reason != null) ? " (" + reason + ")" : "";
+            Slog.w(TAG, channel + " " + label + " superseded" + detail + "; promoting queued work");
+            if (!promoteNextCommand()) {
+                finishSession();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private boolean promoteFromKind(
+            CommandKind targetKind, String channel, String failedLabel, String reason) {
+        if (!hasQueuedKind(targetKind)) {
+            return false;
+        }
+        while (!mCommandQueue.isEmpty() && mCommandQueue.peekFirst().kind != targetKind) {
+            mCommandQueue.pollFirst();
+        }
+        if (mCommandQueue.isEmpty()) {
+            return false;
+        }
+        String detail = (reason != null) ? " (" + reason + ")" : "";
+        Slog.w(TAG, channel + " " + failedLabel + " failed" + detail
+                + "; promoting queued " + targetKind);
+        if (!promoteNextCommand()) {
+            finishSession();
+        }
+        return true;
+    }
+
     private void sendActiveWrite() {
-        if (mActiveGatt == null || mActiveChar == null || mActiveCmd == null) {
+        while (mActiveGatt != null && mServicesReady) {
+            if (mActiveCmd == null) {
+                mActiveCmd = mCommandQueue.pollFirst();
+                if (mActiveCmd == null) {
+                    finishSession();
+                    return;
+                }
+                mActiveStartMs = SystemClock.elapsedRealtime();
+                mRetried = false;
+                refreshSessionTimeout();
+            }
+            BluetoothGattService svc = mActiveGatt.getService(mActiveCmd.serviceUuid);
+            BluetoothGattCharacteristic ch =
+                    (svc != null) ? svc.getCharacteristic(mActiveCmd.charUuid) : null;
+            if (ch == null) {
+                String macStr = (mActiveDevice != null)
+                        ? anonymizeMac(mActiveDevice.getAddress())
+                        : "null";
+                Slog.w(TAG, "Stylus " + macStr + " does not expose "
+                        + mActiveCmd.label + "; skipping");
+                mActiveCmd = null;
+                continue;
+            }
+            int writeType = ((ch.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE) != 0)
+                    ? BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    : BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE;
+            mWriteInFlight = true;
+            final int rc;
+            try {
+                rc = mActiveGatt.writeCharacteristic(ch, mActiveCmd.payload, writeType);
+            } catch (RuntimeException e) {
+                mWriteInFlight = false;
+                Slog.w(TAG, "writeCharacteristic threw for " + mActiveCmd.label, e);
+                failSession();
+                return;
+            }
+            if (rc != BluetoothStatusCodes.SUCCESS) {
+                mWriteInFlight = false;
+                retryOrFinish("writeCharacteristic rc=" + rc);
+            }
             return;
-        }
-        mWriteInFlight = true;
-        final int rc;
-        try {
-            rc = mActiveGatt.writeCharacteristic(
-                    mActiveChar, mActiveCmd.payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
-        } catch (RuntimeException e) {
-            mWriteInFlight = false;
-            Slog.w(TAG, "writeCharacteristic threw for " + mActiveCmd.label, e);
-            failSession();
-            return;
-        }
-        if (rc != BluetoothStatusCodes.SUCCESS) {
-            mWriteInFlight = false;
-            retryOrFinish("writeCharacteristic rc=" + rc);
         }
     }
 
@@ -846,36 +1196,30 @@ public final class StylusWakeService extends SystemService {
     }
 
     private void retryOrFinish(String reason) {
-        String label = (mActiveCmd != null) ? mActiveCmd.label : "unknown";
-        if (hasQueuedWake() && mActiveGatt != null && mActiveChar != null) {
-            while (!mCommandQueue.isEmpty() && mCommandQueue.peekFirst().kind != CommandKind.WAKE) {
-                mCommandQueue.pollFirst();
-            }
-            if (!mCommandQueue.isEmpty()) {
-                Slog.w(TAG, "FE41 " + label + " failed (" + reason + "); promoting queued wake");
-                promoteNextCommand();
-                return;
-            }
-        }
-        if (replaceWithQueuedConfigIfSuperseded(reason)) {
+        if (promoteSupersedingCommandIfAny(reason)) {
             return;
         }
-        if (!mRetried && mActiveGatt != null && mActiveChar != null && mActiveCmd != null) {
+        String label = (mActiveCmd != null) ? mActiveCmd.label : "unknown";
+        String channel = (mActiveCmd != null && SVC_HAPTIC.equals(mActiveCmd.serviceUuid))
+                ? "HAPTIC"
+                : "FE41";
+        if (!mRetried && mActiveGatt != null && mServicesReady && mActiveCmd != null) {
             mRetried = true;
-            Slog.w(TAG, "FE41 " + label + " write failed (" + reason
+            Slog.w(TAG, channel + " " + label + " write failed (" + reason
                     + "); retrying in " + WRITE_RETRY_DELAY_MS + " ms");
             mHandler.postDelayed(mRetryWriteRunnable, WRITE_RETRY_DELAY_MS);
         } else {
             String macStr = (mActiveDevice != null)
                     ? anonymizeMac(mActiveDevice.getAddress())
                     : "null";
-            Slog.w(TAG, "FE41 " + label + " failed for " + macStr + " (" + reason + ")");
+            Slog.w(TAG, channel + " " + label + " failed for " + macStr + " (" + reason + ")");
             failSession();
         }
     }
 
     private void failSession() {
-        boolean wasDockSleep = (mActiveCmd != null && mActiveCmd.kind == CommandKind.DOCK_SLEEP);
+        boolean wasDockSleep = (mActiveCmd != null && mActiveCmd.kind == CommandKind.DOCK_SLEEP)
+                || hasQueuedKind(CommandKind.DOCK_SLEEP);
         BluetoothDevice device = mActiveDevice;
         List<Command> recovery = extractFromWake(mCommandQueue);
         finishSession();
@@ -928,7 +1272,7 @@ public final class StylusWakeService extends SystemService {
             } catch (RuntimeException ignored) {
             }
         }
-        mActiveChar = null;
+        mServicesReady = false;
         mActiveDevice = null;
         mActiveCmd = null;
         mCommandQueue.clear();
@@ -1064,7 +1408,17 @@ public final class StylusWakeService extends SystemService {
     }
 
     private static boolean isConfigKind(CommandKind kind) {
-        return kind == CommandKind.GESTURE_MASK;
+        return kind == CommandKind.GESTURE_MASK
+                || kind == CommandKind.SQUEEZE_FORCE
+                || kind == CommandKind.HAPTIC_SWITCH
+                || kind == CommandKind.HAPTIC_CONTINUOUS;
+    }
+
+    private static boolean isHapticKind(CommandKind kind) {
+        return kind == CommandKind.HAPTIC_SWITCH
+                || kind == CommandKind.HAPTIC_STOP_FOR_IMPACT
+                || kind == CommandKind.HAPTIC_IMPACT
+                || kind == CommandKind.HAPTIC_CONTINUOUS;
     }
 
     private static boolean isStylusDevice(BluetoothDevice device) {

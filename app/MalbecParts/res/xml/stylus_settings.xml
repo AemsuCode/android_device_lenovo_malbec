@@ -67,9 +67,56 @@
             android:title="@string/pen_pro2_tail_button"
             android:persistent="false" />
 
+        <ListPreference
+            android:key="pen_pro2_squeeze_force"
+            android:title="@string/pen_pro2_squeeze_force_title"
+            android:entries="@array/pen_squeeze_force_entries"
+            android:entryValues="@array/pen_squeeze_force_values"
+            android:summary="%s"
+            android:persistent="false" />
+
         <com.android.settingslib.widget.FooterPreference
             android:key="pen_pro2_gestures_footer"
             android:title="@string/pen_pro2_gestures_footer"
+            android:selectable="false" />
+
+    </PreferenceCategory>
+
+    <PreferenceCategory
+        android:key="cat_pen_pro2_haptics"
+        android:title="@string/pen_pro2_haptics_category">
+
+        <SwitchPreferenceCompat
+            android:key="pen_pro2_haptics_enable"
+            android:title="@string/pen_pro2_haptics_enable_title"
+            android:summary="@string/pen_pro2_haptics_enable_summary"
+            android:persistent="false" />
+
+        <ListPreference
+            android:key="pen_pro2_haptic_style"
+            android:title="@string/pen_pro2_haptic_style_title"
+            android:entries="@array/pen_haptic_style_entries"
+            android:entryValues="@array/pen_haptic_style_values"
+            android:summary="%s"
+            android:persistent="false" />
+
+        <SwitchPreferenceCompat
+            android:key="pen_pro2_haptic_sound"
+            android:title="@string/pen_pro2_haptic_sound_title"
+            android:summary="@string/pen_pro2_haptic_sound_summary"
+            android:persistent="false" />
+
+        <ListPreference
+            android:key="pen_pro2_haptic_level"
+            android:title="@string/pen_pro2_haptic_level_title"
+            android:entries="@array/pen_haptic_level_entries"
+            android:entryValues="@array/pen_haptic_level_values"
+            android:summary="%s"
+            android:persistent="false" />
+
+        <com.android.settingslib.widget.FooterPreference
+            android:key="pen_pro2_haptics_footer"
+            android:title="@string/pen_pro2_haptics_footer"
             android:selectable="false" />
 
     </PreferenceCategory>

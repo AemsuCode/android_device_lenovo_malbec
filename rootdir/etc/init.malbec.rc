@@ -166,6 +166,22 @@ on property:persist.sys.malbec.gesture_wake=1
     write /proc/gesture_mode 1
 
 # ---------------------------------------------------------------------------
+# Pen haptics passthrough (/proc/haptics).
+#
+# nvt_touch.ko's nvt_haptics_store() sends {0x7C, val} to the touch controller
+# and nvt_restore_cmd_func() replays ts->haptics_state across resume/FW reset.
+# Opt-in via persist.sys.malbec.pen_haptics (set by MalbecParts for Tab Pen
+# Pro 2); vendor_init already holds write access to proc_lenovo_touch.
+on property:sys.boot_completed=1 && property:persist.sys.malbec.pen_haptics=1
+    write /proc/haptics 1
+
+on property:persist.sys.malbec.pen_haptics=0
+    write /proc/haptics 0
+
+on property:persist.sys.malbec.pen_haptics=1
+    write /proc/haptics 1
+
+# ---------------------------------------------------------------------------
 # Device mode: the touch controller's scan mode and the thermal policy.
 #
 # Measured on this unit, 8 s per window, panel rate read back inside every window

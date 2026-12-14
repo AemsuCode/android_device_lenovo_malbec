@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.hardware.input.InputGestureData
 import android.hardware.input.InputManager
+import android.os.SystemProperties
 import android.provider.Settings
 import android.util.Log
 import androidx.preference.PreferenceManager
@@ -144,14 +145,13 @@ object GestureBinder {
                 mask = mask or bit
             }
         }
+        val hasPro2 = isPenPro2Known(context)
+        publishPenPro2HapticsProp(context, hasPro2)
         runCatching {
             val cr = context.contentResolver
             val current = Settings.Global.getInt(cr, Constants.SETTING_PEN_GESTURE_MASK, -1)
-            if (current < 0 && mask == 0) {
-                val hasPro2 = prefs(context).getBoolean(Constants.PREF_PEN_PRO2_EVER_SEEN, false) ||
-                    StylusMetadataTagger.isPenPro2Connected(context) ||
-                    StylusMetadataTagger.hasBondedPenPro2(context)
-                if (!hasPro2) return
+            if (current < 0 && mask == 0 && !hasPro2) {
+                return
             }
             if (current != mask) {
                 Settings.Global.putInt(cr, Constants.SETTING_PEN_GESTURE_MASK, mask)
@@ -160,6 +160,38 @@ object GestureBinder {
             Log.w(TAG, "failed to publish ${Constants.SETTING_PEN_GESTURE_MASK}", it)
         }
     }
+
+    /**
+     * Seeds persist.sys.malbec.pen_haptics once a Tab Pen Pro 2 is known to
+     * this device, so init.malbec.rc configures /proc/haptics at boot even
+     * before Settings UI has been opened.
+     */
+    fun publishPenPro2HapticsProp(
+        context: Context,
+        pro2Known: Boolean = isPenPro2Known(context),
+    ) {
+        if (!pro2Known) return
+        if (SystemProperties.get(Constants.PROP_PEN_HAPTICS, "").isNotEmpty()) return
+        val enabled = Settings.Global.getInt(
+            context.contentResolver,
+            Constants.SETTING_PEN_HAPTICS_ENABLE,
+            1,
+        ) != 0
+        setPenHapticsProp(enabled)
+    }
+
+    fun setPenHapticsProp(enabled: Boolean) {
+        runCatching {
+            SystemProperties.set(Constants.PROP_PEN_HAPTICS, if (enabled) "1" else "0")
+        }.onFailure {
+            Log.e(Constants.TAG, "could not publish ${Constants.PROP_PEN_HAPTICS}", it)
+        }
+    }
+
+    private fun isPenPro2Known(context: Context): Boolean =
+        prefs(context).getBoolean(Constants.PREF_PEN_PRO2_EVER_SEEN, false) ||
+            StylusMetadataTagger.isPenPro2Connected(context) ||
+            StylusMetadataTagger.hasBondedPenPro2(context)
 
     private fun bind(im: InputManager, keycode: Int, action: GestureAction) {
         try {

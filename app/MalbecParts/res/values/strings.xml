@@ -33,7 +33,37 @@
     <string name="pen_pro2_slide_down">Slide down</string>
     <string name="pen_pro2_squeeze">Squeeze</string>
     <string name="pen_pro2_tail_button">Tail button</string>
-    <string name="pen_pro2_gestures_footer">Capacitive barrel gestures and tail button on the Tab Pen Pro 2. Actions set to Nothing are disabled on the pen itself so accidental touches do not vibrate or trigger.</string>
+    <string name="pen_pro2_squeeze_force_title">Squeeze sensitivity</string>
+    <string name="pen_squeeze_force_default">Default (pen firmware)</string>
+    <string name="pen_squeeze_force_1">1 (Lightest)</string>
+    <string name="pen_squeeze_force_2" translatable="false">2</string>
+    <string name="pen_squeeze_force_3" translatable="false">3</string>
+    <string name="pen_squeeze_force_4" translatable="false">4</string>
+    <string name="pen_squeeze_force_5">5 (Firmest)</string>
+    <string name="pen_pro2_gestures_footer">Capacitive barrel gestures and tail button on the Tab Pen Pro 2. Actions set to Nothing are disabled on the pen itself so accidental touches do not vibrate or trigger. Squeeze sensitivity adjusts how firmly you need to press to trigger a squeeze (reverting to Default takes effect the next time the pen sleeps).</string>
+
+    <!-- Pen Pro 2 haptics -->
+    <string name="pen_pro2_haptics_category">Pen haptics</string>
+    <string name="pen_pro2_haptics_enable_title">Pen haptics</string>
+    <string name="pen_pro2_haptics_enable_summary">Enable in-pen haptic motor and writing feedback</string>
+    <string name="pen_pro2_haptic_style_title">Writing texture</string>
+    <string name="pen_pro2_haptic_sound_title">Writing sound</string>
+    <string name="pen_pro2_haptic_sound_summary">Add subtle pen-on-paper sound alongside writing vibration</string>
+    <string name="pen_pro2_haptic_level_title">Haptic strength</string>
+    <string name="pen_pro2_haptics_footer">In-pen haptic feedback for the Tab Pen Pro 2. Writing texture vibrates the pen motor as the tip moves across the screen; turning Writing sound off switches to quieter motor waveforms.</string>
+
+    <string name="pen_haptic_style_off">Off</string>
+    <string name="pen_haptic_style_ballpoint">Ballpoint pen</string>
+    <string name="pen_haptic_style_pencil">Pencil</string>
+    <string name="pen_haptic_style_marker">Marker</string>
+    <string name="pen_haptic_style_eraser">Eraser</string>
+    <string name="pen_haptic_style_brush">Brush</string>
+
+    <string name="pen_haptic_level_1">1 (Lightest)</string>
+    <string name="pen_haptic_level_2" translatable="false">2</string>
+    <string name="pen_haptic_level_3" translatable="false">3</string>
+    <string name="pen_haptic_level_4" translatable="false">4</string>
+    <string name="pen_haptic_level_5">5 (Strongest)</string>
 
     <!-- Out-of-range alert -->
     <string name="pen_alert_category">If you leave the pen behind</string>

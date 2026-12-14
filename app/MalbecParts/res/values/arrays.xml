@@ -37,4 +37,56 @@
         <item>90.0</item>
         <item>120.0</item>
     </string-array>
+
+    <string-array name="pen_squeeze_force_entries" translatable="false">
+        <item>@string/pen_squeeze_force_default</item>
+        <item>@string/pen_squeeze_force_1</item>
+        <item>@string/pen_squeeze_force_2</item>
+        <item>@string/pen_squeeze_force_3</item>
+        <item>@string/pen_squeeze_force_4</item>
+        <item>@string/pen_squeeze_force_5</item>
+    </string-array>
+
+    <string-array name="pen_squeeze_force_values" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>5</item>
+    </string-array>
+
+    <string-array name="pen_haptic_style_entries" translatable="false">
+        <item>@string/pen_haptic_style_off</item>
+        <item>@string/pen_haptic_style_ballpoint</item>
+        <item>@string/pen_haptic_style_pencil</item>
+        <item>@string/pen_haptic_style_marker</item>
+        <item>@string/pen_haptic_style_eraser</item>
+        <item>@string/pen_haptic_style_brush</item>
+    </string-array>
+
+    <string-array name="pen_haptic_style_values" translatable="false">
+        <item>0</item>
+        <item>32</item>
+        <item>33</item>
+        <item>34</item>
+        <item>35</item>
+        <item>36</item>
+    </string-array>
+
+    <string-array name="pen_haptic_level_entries" translatable="false">
+        <item>@string/pen_haptic_level_1</item>
+        <item>@string/pen_haptic_level_2</item>
+        <item>@string/pen_haptic_level_3</item>
+        <item>@string/pen_haptic_level_4</item>
+        <item>@string/pen_haptic_level_5</item>
+    </string-array>
+
+    <string-array name="pen_haptic_level_values" translatable="false">
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>5</item>
+    </string-array>
 </resources>
