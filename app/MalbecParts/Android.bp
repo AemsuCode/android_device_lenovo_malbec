@@ -70,7 +70,7 @@ android_app {
     //
     // ── AudioFX, added session 36 ───────────────────────────────────────────
     //
-    // ★ Owner decision: ONLY Lenovo's ACDB tuning touches the sound.
+    // Avoid stacking AudioFX on the Dolby music postprocessor.
     //
     // AudioFX does not ship "off". It WRITES non-neutral defaults on first run,
     // per output device, from AudioFX/…/service/DevicePreferenceManager.java —
@@ -110,9 +110,7 @@ android_app {
     // ADDING one does. This tree has boot-looped once by forgetting that in the
     // other direction, so it is worth stating which direction is safe.
     //
-    // What is lost, stated honestly: the equaliser UI, and the "audio effects"
-    // button some media players surface via
-    // DISPLAY_AUDIO_EFFECT_CONTROL_PANEL. Deleting this entry brings it back.
+    // MalbecParts handles DISPLAY_AUDIO_EFFECT_CONTROL_PANEL for music apps.
     overrides: [
         "AudioFX",
         "Updater",

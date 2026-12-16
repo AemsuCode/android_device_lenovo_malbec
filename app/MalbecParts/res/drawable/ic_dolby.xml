@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lenovo TB390FU ZUI 18.0.10.335, daxService.apk, drawable/ic_qs_dolby_on -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFE"
+        android:fillType="evenOdd"
+        android:pathData="M20.949,18.6185L19.0875,18.6185C15.6117,18.6185 12.7783,15.7851 12.7783,12.3093C12.7783,8.8334 15.6117,6 19.0875,6L20.949,6L20.949,18.6185" />
+    <path
+        android:fillColor="#FFFFFFFE"
+        android:fillType="evenOdd"
+        android:pathData="M3,6L4.8615,6C8.3373,6 11.1707,8.8334 11.1707,12.3093C11.1707,15.7851 8.3373,18.6185 4.8615,18.6185L3,18.6185L3,6" />
+</vector>
