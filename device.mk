@@ -427,45 +427,14 @@ PRODUCT_PACKAGES += \
     libmemunreachable.vendor \
     libaudioutils_shim
 
-# ⚠️ Dolby Atmos is REMOVED — no app, no effects, no overlay.
-#
-# Music playback stuttered continuously whenever Dolby Atmos was on and was
-# clean the moment it was switched off. Measured on the device, same track,
-# same volume, same thread (AudioOut_15, deep buffer -> speaker, 40 ms period):
-#
-#                    process time      jitter min/max    delayed   underruns
-#   Dolby on         2.91 ms / 18.0    -36.6 / +23.4        0          0
-#   Dolby off        0.48 ms /  6.1    -37.1 / +26.2        0          0
-#
-# Nothing is late — zero delayed writes, zero underruns, and the jitter in the
-# bad case equals the good one. The DAP corrupts the stream in place rather
-# than arriving late, which is why every counter stayed clean while it was
-# audibly broken. Four hypotheses were tested and disproven (CPU starvation,
-# video-decode contention, the tinyxml2 sizeof break, and the app re-writing
-# effect parameters); the amplifiers were cleared as well. The root cause
-# inside libswdapaidl.so was not found, and the owner chose removal over
-# further hunting — which is also this tree's standing rule: shipping a
-# feature guaranteed to fail is worse than not shipping it. The full
-# derivation, including the four dead hypotheses so nobody re-runs them, is on
-# the audio_effects_config.xml fixup in extract-files.py.
-#
-# What went: libswdapaidl.so, libswgamedapaidl.so, libdlbvolaidl.so,
-# libdlbpreg.so (5.9 MB), their declarations in audio_effects_config.xml, the
-# co.aospa.dolby app and DolbyAtmosOverlayMalbec.
-#
-# What deliberately STAYED, because it is not the same thing:
-#   * The AC3 / E-AC3 / AC4 decoders. A separate stack that merely shares
-#     libdmshal.so with the effects; AOSP ships no replacement, so removing
-#     them would cost every AC3 soundtrack for no reason connected to the bug.
-#   * Dolby Vision (dvs-aidl-service, dolby_vision.cfg, libdolbyeglcore.so).
-#     That is video HDR, which this device is required to support.
+# The vendor music postprocessor routes DAP through libmalbec_dap_bridge.
+# MalbecParts controls the Dolby service without enabling a second mixer effect.
+# The AC-3, E-AC-3 and AC-4 decoders and Dolby Vision are independent of DAP.
 
 # ── MalbecParts: the device's own settings surface ──────────────────────────
 #
-# Same shape as the DolbyAtmos decision above, for the same reason: this device
-# has hardware AOSP has no UI for, and the answer is one small platform-signed
-# app injected through Settings' own extension points, not a ported ZUI app.
-#
+# Device-specific settings live in one platform-signed app.
+
 # What it covers, and why each one needs an app at all:
 #
 #   Pen buttons        The five side-button gestures reach the framework as

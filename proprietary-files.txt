@@ -1025,41 +1025,9 @@ vendor/etc/bluetooth_qti_hearing_aid_audio_policy_configuration.xml
 vendor/etc/media_codecs_c2_audio.xml
 vendor/etc/media_codecs_dolby_audio.xml
 
-# ★ WHAT IS AND IS NOT "DOLBY" HERE, because the name has misled this repo twice.
-#
-# Everything Dolby still in this list is the DECODER stack, and it works:
-# `dumpsys media.player` registers c2.dolby.eac3.decoder.{ac3,eac3,eac3-joc}
-# and c2.dolby.ac4.decoder, live. eac3-joc IS Dolby Atmos — the objects are
-# decoded and downmixed to the four speakers; what this tablet does not do is
-# render them spatially, and it has no HDMI to pass through to. AOSP ships no
-# replacement for any of it, so removing it would cost every AC-3/E-AC-3
-# soundtrack. `vendor.dolby.dms.service` is not an orphan either:
-# libdmshal.so is DT_NEEDED by libcodec2_soft_ac4dec.so, libcodec2_soft_ddpdec.so
-# and libdeccfg.so.
-#
-# The DAP *effect* stack is a different thing and is deliberately absent —
-# removed after instrumented measurement (device.mk and the audio_effects_config
-# fixup in extract-files.py carry the numbers: same track, same thread, 2.91 ms
-# process time against 0.48 ms, zero delayed writes and zero underruns either
-# way, so it corrupts the stream in place rather than arriving late; four
-# hypotheses tested and disproven; root cause inside libswdapaidl.so unknown).
-#
-# ⚠️ TWO FILES WERE DROPPED IN SESSION 27, and they were the whole of what was
-# genuinely orphaned — 378,041 bytes, not the 10 MB the "half a stack" framing
-# suggested:
-#
-#     vendor/etc/dolby/dax-default.xml    90,305 B  DAP tuning (IEQ presets),
-#                                                   read only by libswdapaidl.so
-#                                                   and libswgamedapaidl.so,
-#                                                   neither of which ships
-#     vendor/lib64/libdolbyproxyandroid.so 287,736 B  no DT_NEEDED edge and no
-#                                                   file of any type in the
-#                                                   built image names it —
-#                                                   checked across all 2645 ELFs
-#                                                   plus a fragment scan for a
-#                                                   dlopen name built at runtime
-#
-# Every other shipped Dolby library has a referrer; the scan is reproducible.
+# Dolby Media Service loads the profile and endpoint database from this file.
+# Without it, DAP still registers but profile writes silently do nothing.
+vendor/etc/dolby/dax-default.xml|a2bb9f048b26d5434298b8e5bfc03bc5352d7fda
 vendor/etc/media_codecs_google_audio.xml
 vendor/etc/media_codecs_google_c2_audio.xml
 vendor/etc/media_codecs_vendor_audio.xml

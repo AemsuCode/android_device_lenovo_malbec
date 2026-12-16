@@ -760,15 +760,8 @@ blob_fixups: blob_fixups_user_type = {
     # of that service left. (Its sibling nsp_disabled.rc is NOT imported —
     # this unit reports nsp=enabled — and has been dropped.)
 
-    # ★ Strip the Dolby effects from the audio effects config.
-    #
-    # The three Dolby effect libraries are no longer extracted, so their
-    # declarations have to go with them: the AIDL effect factory reads this file
-    # at audioserver start and a <library> naming a missing .so is a load failure
-    # on every boot, plus an effect the framework advertises and cannot create.
-    #
-    # WHY the libraries went, recorded here because "Dolby was removed" invites
-    # someone to put it back:
+    # Keep Dolby DAP behind the quad-input bridge. The original unbridged
+    # effect had the following playback problem before the bridge was added.
     #
     #   Music playback stuttered continuously with Dolby Atmos on, and was clean
     #   the instant it was switched off. Measured on the device, same track, same
@@ -795,11 +788,6 @@ blob_fixups: blob_fixups_user_type = {
     #   with the logging path validated first by provoking 48 lines from the same
     #   tags). The speaker amplifiers were cleared too: disabling the aw882xx
     #   monitor on all four changed nothing.
-    #
-    #   Root cause inside libswdapaidl.so is NOT identified. The owner's decision
-    #   after the evidence was to remove it rather than keep hunting, which also
-    #   follows this tree's standing rule that shipping a feature guaranteed to
-    #   fail is worse than not shipping it.
     #
     # The AC3 / E-AC3 / AC4 DECODERS are deliberately NOT touched by this. They
     # are a separate stack that happens to share libdmshal.so with the effects,
