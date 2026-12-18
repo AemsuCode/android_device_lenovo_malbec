@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: The LineageOS Project
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <!-- Background uses the color of Lenovo's ic_dolby_notification. -->
+    <color name="dolby_icon_background">#1A73E8</color>
+    <string name="dolby_title" translatable="false">Dolby Atmos</string>
+    <string name="dolby_summary">Sound profiles, equalizer and surround sound</string>
+    <string name="dolby_enable">Use Dolby Atmos</string>
+    <string name="dolby_profile">Sound profile</string>
+    <string-array name="dolby_profiles">
+        <item>Dynamic</item>
+        <item>Movie</item>
+        <item>Music</item>
+        <item>Voice</item>
+    </string-array>
+    <string name="dolby_customise">Customize %1$s</string>
+    <string name="dolby_ieq">Intelligent equalizer</string>
+    <string-array name="dolby_ieq_presets">
+        <item>Off</item>
+        <item>Detailed</item>
+        <item>Balanced</item>
+        <item>Warm</item>
+    </string-array>
+    <string name="dolby_eq">Graphic equalizer</string>
+    <string name="dolby_eq_flat">Flat</string>
+    <string name="dolby_eq_custom">Custom · 20 bands</string>
+    <string name="dolby_frequency">%1$d Hz</string>
+    <string name="dolby_band_gain">%1$d Hz · %2$s dB</string>
+    <string name="dolby_headphone">Headphone surround sound</string>
+    <string name="dolby_speaker">Speaker surround sound</string>
+    <string name="dolby_dialogue">Dialogue enhancement</string>
+    <string name="dolby_bass">Bass enhancement</string>
+    <string name="dolby_leveler">Volume leveler</string>
+    <string name="dolby_leveler_summary">Reduce volume differences between quiet and loud passages</string>
+    <string name="dolby_reset">Reset profile</string>
+    <string name="dolby_reset_confirm">Restore the original %1$s settings, including all equalizer bands?</string>
+    <string name="dolby_error">Dolby audio is unavailable. Tap to retry.</string>
+    <string name="dolby_write_failed">Couldn\'t apply this change. Check the current settings and try again.</string>
+</resources>

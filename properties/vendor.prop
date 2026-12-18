@@ -356,7 +356,7 @@ vendor.audio_hal.timecheck_timeoutMS=8000
 vendor.qc2audio.per_frame.flac.dec.enabled=true
 vendor.qc2audio.suspend.enabled=true
 
-# ⚠️ ro.vendor.dolby.dax.version was here and is gone with Dolby Atmos.
+# ro.vendor.dolby.dax.version is unnecessary for DAP.
 # It had ZERO readers even before the removal: a binary-safe scan of the
 # whole blob set finds the string in no ELF and no config, only in
 # build.prop itself. It was stock parity and nothing more.

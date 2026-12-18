@@ -1,13 +1,18 @@
 #include "QuadInput.h"
 
 #include <aidl/android/hardware/audio/effect/BnEffect.h>
+#include <aidl/android/hardware/audio/effect/DefaultExtension.h>
 #include <fmq/AidlMessageQueue.h>
 #include <fmq/EventFlag.h>
 #include <system/audio_effects/aidl_effects_utils.h>
 #include <dlfcn.h>
 #include <android/log.h>
 #include <atomic>
+#include <cstring>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -47,12 +52,155 @@ Parameter::Common mapped(Parameter::Common c) {
     return c;
 }
 
+// DMS stores the master switch but does not bypass the music effects that
+// audio policy starts. Use the engine's crossfade so the quad output stays
+// connected. Keep DMS calls and parameter changes off the PCM worker.
+constexpr int32_t kDapValues = 5;
+constexpr int32_t kSetBypass = 18;
+
+// The AIDL vendor payload holds an effect_param_t followed by a 32-bit
+// parameter key and its value words.
+VendorExtension vendorData(std::initializer_list<int32_t> words) {
+    DefaultExtension data;
+    data.bytes.resize(words.size() * sizeof(int32_t));
+    std::memcpy(data.bytes.data(), words.begin(), data.bytes.size());
+    VendorExtension ext;
+    ext.extension.setParcelable(data);
+    return ext;
+}
+
+std::optional<bool> masterValue(const Parameter& p, bool write) {
+    if (p.getTag() != Parameter::specific) return {};
+    const auto& specific = p.get<Parameter::specific>();
+    if (specific.getTag() != Parameter::Specific::vendorEffect) return {};
+    const auto& ext = specific.get<Parameter::Specific::vendorEffect>();
+    std::optional<DefaultExtension> data;
+    int32_t words[7];
+    if (ext.extension.getParcelable(&data) != STATUS_OK || !data ||
+            data->bytes.size() != sizeof(words)) return {};
+    std::memcpy(words, data->bytes.data(), sizeof(words));
+    // effect_param_t::status is a reply field. AudioEffect JNI leaves it
+    // uninitialized on SET_PARAM, even when the vendor accepts the write.
+    if (!write && words[0] != 0) return {};
+    if (words[1] != 4 || words[2] != 12 || words[3] != kDapValues) return {};
+    // Master writes carry [enable command, count, value]. Reads return
+    // the value in the first word. Profile and EQ writes must not toggle DAP.
+    if (write && (words[4] != 0 || words[5] != 1)) return {};
+    const int32_t value = write ? words[6] : words[4];
+    if (value != 0 && value != 1) return {};
+    return value == 1;
+}
+
+std::optional<bool> readMaster(IEffect& engine) {
+    Parameter p;
+    auto id = Parameter::Id::make<Parameter::Id::vendorEffectTag>(
+            vendorData({0, 4, 12, kDapValues, 0, 0, 0}));
+    if (!engine.getParameter(id, &p).isOk()) return {};
+    return masterValue(p, false);
+}
+
+ndk::ScopedAStatus applyMaster(IEffect& engine, bool enabled) {
+    auto ext = vendorData({0, 4, 4, kSetBypass, enabled ? 0 : 1});
+    auto specific = Parameter::Specific::make<Parameter::Specific::vendorEffect>(ext);
+    auto result = engine.setParameter(Parameter::make<Parameter::specific>(specific));
+    if (!result.isOk()) {
+        __android_log_print(ANDROID_LOG_WARN, "MalbecDapBridge", "DAP bypass failed: %s",
+                result.getDescription().c_str());
+    }
+    return result;
+}
+
+// The factory hosts session zero and the individual music effects together.
+// Only control paths take this lock, always after their own bridge mutex.
+std::mutex gMasterMutex;
+std::set<std::weak_ptr<IEffect>, std::owner_less<std::weak_ptr<IEffect>>> gPlaying;
+std::optional<bool> gLastMaster;
+
+ndk::ScopedAStatus setMaster(IEffect& control, const Parameter& p, bool enabled) {
+    std::lock_guard lock(gMasterMutex);
+    std::vector<std::shared_ptr<IEffect>> active;
+    for (auto it = gPlaying.begin(); it != gPlaying.end(); ) {
+        if (auto engine = it->lock()) {
+            active.push_back(std::move(engine));
+            ++it;
+        } else {
+            it = gPlaying.erase(it);
+        }
+    }
+    if (active.empty()) {
+        auto result = control.setParameter(p);
+        if (result.isOk()) gLastMaster = enabled;
+        return result;
+    }
+    const auto previous = readMaster(control);
+    if (!previous) return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
+
+    // Save the switch only after every active session accepts the change.
+    // On failure restore the sessions already updated and return the original
+    // error to AudioEffect so Settings can show the failure and re-read DMS.
+    auto result = ndk::ScopedAStatus::ok();
+    size_t updated = 0;
+    for (; updated < active.size(); ++updated) {
+        result = applyMaster(*active[updated], enabled);
+        if (!result.isOk()) break;
+    }
+    if (result.isOk()) result = control.setParameter(p);
+    if (result.isOk()) {
+        gLastMaster = enabled;
+    } else {
+        for (size_t i = 0; i < updated; ++i) {
+            applyMaster(*active[i], *previous);
+        }
+    }
+    return result;
+}
+
+ndk::ScopedAStatus musicCommand(const std::shared_ptr<IEffect>& engine, CommandId id) {
+    std::lock_guard lock(gMasterMutex);
+    if (id == CommandId::START) {
+        // Configure bypass before starting so a rejected command cannot
+        // leave the engine processing while the bridge reports IDLE.
+        auto enabled = readMaster(*engine);
+        if (enabled) {
+            gLastMaster = *enabled;
+        } else {
+            __android_log_print(ANDROID_LOG_WARN, "MalbecDapBridge",
+                    "Failed to read Dolby master state on START");
+            enabled = gLastMaster;
+        }
+        if (enabled) {
+            auto result = applyMaster(*engine, *enabled);
+            if (!result.isOk()) return result;
+        }
+    } else if (id == CommandId::STOP || id == CommandId::RESET) {
+        gPlaying.erase(engine);
+    }
+    auto result = engine->command(id);
+    if (result.isOk() && id == CommandId::START) {
+        gPlaying.insert(engine);
+    }
+    return result;
+}
+
 class Bridge final : public BnEffect {
 public:
     explicit Bridge(std::shared_ptr<IEffect> engine) : mEngine(std::move(engine)) {}
     ~Bridge() override {
         command(CommandId::STOP);
+        {
+            std::lock_guard lock(mMutex);
+            if (mState == State::PROCESSING) mState = State::IDLE;
+        }
         close();
+        if (mWorker.joinable()) {
+            mExit = true;
+            if (mFlag) mFlag->wake(kEventFlagDataMqNotEmpty);
+            mWorker.join();
+        }
+        {
+            std::lock_guard lock(gMasterMutex);
+            gPlaying.erase(mEngine);
+        }
         if (mFlag) EventFlag::deleteEventFlag(&mFlag);
         if (mInnerFlag) EventFlag::deleteEventFlag(&mInnerFlag);
     }
@@ -88,11 +236,16 @@ public:
         }
         if (mWorker.joinable()) mWorker.join();
         std::lock_guard lock(mMutex);
+        {
+            std::lock_guard masterLock(gMasterMutex);
+            gPlaying.erase(mEngine);
+        }
         auto result = mEngine->close();
         EventFlag::deleteEventFlag(&mFlag);
         EventFlag::deleteEventFlag(&mInnerFlag);
         mStatus.reset(); mInput.reset(); mOutput.reset();
         mInnerStatus.reset(); mInnerInput.reset(); mInnerOutput.reset();
+        mCommon = {};
         mState = State::INIT;
         mClosing = false;
         return result;
@@ -104,7 +257,7 @@ public:
     ndk::ScopedAStatus command(CommandId id) override {
         std::lock_guard lock(mMutex);
         if (mState == State::INIT || mClosing) return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
-        auto result = mEngine->command(id);
+        auto result = mCommon.session > 0 ? musicCommand(mEngine, id) : mEngine->command(id);
         if (!result.isOk()) return result;
         mState = id == CommandId::START ? State::PROCESSING : State::IDLE;
         if (id == CommandId::RESET) {
@@ -119,9 +272,14 @@ public:
     ndk::ScopedAStatus setParameter(const Parameter& p) override {
         std::lock_guard lock(mMutex);
         if (mClosing) return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
-        if (p.getTag() != Parameter::common) return mEngine->setParameter(p);
+        if (p.getTag() != Parameter::common) {
+            if (mState != State::INIT) {
+                if (auto enabled = masterValue(p, true)) return setMaster(*mEngine, p, *enabled);
+            }
+            return mEngine->setParameter(p);
+        }
         const auto& c = p.get<Parameter::common>();
-        if (!valid(c) || mState == State::INIT) return invalid();
+        if (!valid(c) || mState == State::INIT || c.session != mCommon.session) return invalid();
         if (c == mCommon) return ndk::ScopedAStatus::ok();
         auto result = mEngine->setParameter(Parameter::make<Parameter::common>(mapped(c)));
         if (!result.isOk()) return result;

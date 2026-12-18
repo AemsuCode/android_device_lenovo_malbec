@@ -12,6 +12,7 @@ AOSP APIs or device properties.
 
 | Feature | What AOSP already has | What was missing |
 |---|---|---|
+| **Dolby Atmos** | AudioEffect and the vendor DAP music postprocessor | Controls for Lenovo profiles, surround sound, dialogue, bass, volume leveling and both equalizers |
 | **Pen button actions** | `InputManager#addCustomInputGesture` — per-user, persisted by the framework in `/data/system/users/<id>/input_gestures.xml`, 84 bindable system actions | No UI binds a *single key*. The only AOSP screen that calls it is Settings' touchpad three-finger-tap page. |
 | **Keyboard app keys** | Same mechanism | Same, plus the two keys were **structurally dead** — see below |
 | **Out-of-range alert** | `BluetoothHidHost` connection-state broadcasts, `Vibrator`, `NotificationManager` | No "you left your accessory behind" concept anywhere in AOSP. Fast Pair / Find My Device need accessory-side provisioning this pen does not have. |
@@ -143,6 +144,7 @@ Entry points, all through Settings' existing extension hooks:
 
 | Screen | Mechanism | Settings source change |
 |---|---|---|
+| Dolby Atmos | Settings category `com.android.settings.category.ia.sound` and the media player action `android.media.action.DISPLAY_AUDIO_EFFECT_CONTROL_PANEL` | none |
 | Stylus and keyboard | `com.android.settings.action.IA_SETTINGS` + `meta-data com.android.settings.category = …ia.connect` → **Connected devices** | none |
 | Advanced keyboard settings | the `RemotePreference` AOSP already ships at `physical_keyboard_settings.xml:83-89`, action `org.lineageos.settings.device.ADVANCED_KEYBOARD_SETTINGS`, auto-hidden when nothing answers | none |
 
@@ -150,10 +152,51 @@ Entry points, all through Settings' existing extension hooks:
 
 ## The MalbecParts process is not persistent
 
-`DolbyAtmos` sets `android:persistent="true"` and that is right for an audio
-effect that must survive every process death. Pinning a process into memory
-forever for three callbacks is not. `START_STICKY` + `BootCompletedReceiver` +
-a `sync()` from each settings screen covers it.
+The gesture service uses `START_STICKY`, `BootCompletedReceiver` and a sync
+when opening gesture settings. Dolby Media Service owns the audio settings.
+MalbecParts opens a control handle for each transaction and releases it after
+reading the result. The music policy already creates the processing effect
+for playback, so enabling a second one on the output mix would process audio twice.
+
+### Checking Dolby audio
+
+The vendor image must include `/vendor/etc/dolby/dax-default.xml` from
+TB390FU stock. Its SHA-1 is pinned in `proprietary-files.txt`. The vendor
+tree restores the file from malbec-dev/proprietary_vendor_lenovo_malbec
+commit `2b6448d82a4d53152c1efa9bd470236a9863693a`. Without this file, DAP
+can register successfully and return zeros for every setting.
+
+Both TB376FC and TB390FU use manufacturer `LENOVO` and brand `Lenovo`.
+On TB376FC, changing the manufacturer to `Lenovo` lets DAP accept profile
+and EQ settings but leaves the output samples unchanged even after a
+large graphic EQ adjustment.
+Check the output with ordinary stereo music at low volume. Enabling
+processing can raise the output level.
+
+The bridge applies Dolby’s bypass command to every playing music effect
+before saving the master switch through session zero. If a write fails,
+the bridge tries to restore the previous state on the effects it updated
+and returns the error to Settings. New sessions read the saved value
+before starting. Bypass keeps both pairs of speaker channels connected.
+
+DMS queues profile resets. Settings waits up to 200 ms for DMS to clear
+the profile’s modified flag before reading the defaults back. A timeout
+triggers a refresh and an error message.
+
+1. Open **Settings → Sound → Dolby Atmos** and enable processing. Switch
+   between Dynamic, Movie, Music and Voice while playing a familiar track.
+2. Change dialogue strength and the intelligent EQ in Music. Adjust a band
+   in the graphic EQ, cancel, then reopen and confirm the original value.
+   Repeat with OK and check that switching away and back retains the change.
+3. Test speaker surround and headphone surround on their respective outputs.
+   Check for skips, dropouts or distortion at a comfortable volume. Repeat
+   with processing off. Listen to all four speakers in both modes.
+4. Close the page and restart playback. Run `adb shell dumpsys media.audio_flinger`
+   and check for a single DAP effect on the music session. Verify the settings
+   again after a reboot. Reset the test profile and restore the starting state.
+
+These controls configure Dolby audio processing. They do not add an Android
+spatializer, change the decoder list, or guarantee an Atmos stream from a player.
 
 ---
 
