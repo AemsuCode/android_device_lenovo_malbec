@@ -1,10 +1,10 @@
 [
   {
-    "repository": "crdroidandroid/android_kernel_lenovo_malbec",
+    "repository": "AemsuCode/android_device_lenovo_malbec-kernel",
     "target_path": "device/lenovo/malbec-kernel"
   },
   {
-    "repository": "crdroidandroid/proprietary_vendor_lenovo_malbec",
+    "repository": "AemsuCode/proprietary_vendor_lenovo_malbec",
     "target_path": "vendor/lenovo/malbec"
   }
 ]
